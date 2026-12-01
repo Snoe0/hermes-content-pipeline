@@ -1,0 +1,125 @@
+"""Content Pipeline REST API at /api/plugins/content-pipeline/. Used by the desktop UI.
+
+Approval routes (approve / reject / unapprove) live ONLY here; the agent tools have no equivalent.
+"""
+
+import importlib.util
+import sys
+from pathlib import Path
+from typing import Optional
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+
+router = APIRouter()
+_NAME = "hermes_content_pipeline_store"
+
+
+def _s():
+    mod = sys.modules.get(_NAME)
+    if mod is None:
+        path = Path(__file__).resolve().parent.parent / "store.py"
+        spec = importlib.util.spec_from_file_location(_NAME, path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[_NAME] = mod
+        spec.loader.exec_module(mod)
+    return mod
+
+
+def _changed():
+    try:
+        from hermes_cli.plugin_events import broadcast_plugin_event
+
+        broadcast_plugin_event("content-pipeline", "changed", {})
+    except Exception:
+        pass
+
+
+def _run(fn, *a, **kw):
+    s = _s()
+    try:
+        out = fn(*a, **kw)
+    except s.PipelineError as e:
+        raise HTTPException(400, str(e))
+    _changed()
+    return out
+
+
+class PostIn(BaseModel):
+    platform: str
+    caption: str = ""
+    media: list[str] = []
+    scheduled_at: Optional[str] = None
+    notes: str = ""
+
+
+class PostPatch(BaseModel):
+    platform: Optional[str] = None
+    caption: Optional[str] = None
+    media: Optional[list[str]] = None
+    scheduled_at: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class Reason(BaseModel):
+    reason: str = ""
+
+
+@router.get("/posts")
+def list_posts(start: Optional[str] = None, end: Optional[str] = None, platform: Optional[str] = None, status: Optional[str] = None):
+    s = _s()
+    try:
+        return {"posts": s.list_posts(start, end, platform, status)}
+    except s.PipelineError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.get("/posts/{post_id}")
+def get_post(post_id: str):
+    s = _s()
+    try:
+        return {"post": s.get_post(post_id)}
+    except s.PipelineError as e:
+        raise HTTPException(404, str(e))
+
+
+@router.post("/posts")
+def create(body: PostIn):
+    return {"post": _run(_s().create_post, body.platform, body.caption, body.media, body.scheduled_at, body.notes, actor="user")}
+
+
+@router.patch("/posts/{post_id}")
+def patch(post_id: str, body: PostPatch):
+    fields = body.model_dump(exclude_unset=True)
+    return {"post": _run(_s().update_post, post_id, actor="user", **fields)}
+
+
+@router.post("/posts/{post_id}/submit")
+def submit(post_id: str):
+    return {"post": _run(_s().submit, post_id, actor="user")}
+
+
+@router.post("/posts/{post_id}/approve")
+def approve(post_id: str):
+    return {"post": _run(_s().approve, post_id, actor="user")}
+
+
+@router.post("/posts/{post_id}/reject")
+def reject(post_id: str, body: Reason):
+    return {"post": _run(_s().reject, post_id, body.reason, actor="user")}
+
+
+@router.post("/posts/{post_id}/unapprove")
+def unapprove(post_id: str):
+    return {"post": _run(_s().unapprove, post_id, actor="user")}
+
+
+@router.post("/posts/{post_id}/cancel")
+def cancel(post_id: str):
+    return {"post": _run(_s().cancel, post_id, actor="user")}
+
+
+@router.delete("/posts/{post_id}")
+def delete(post_id: str):
+    _run(_s().delete, post_id)
+    return {"ok": True}

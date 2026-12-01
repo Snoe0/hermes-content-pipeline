@@ -1,0 +1,375 @@
+// Content Pipeline — calendar of scheduled Instagram + LinkedIn posts with a mandatory approval gate.
+// Plain ESM (no JSX). Backend: dashboard/plugin_api.py. Agent tools: content_* (see __init__.py).
+import {
+  host, useValue, useQuery, useQueryClient, Button, Input, Textarea, SegmentedControl, EmptyState, ErrorState,
+  Skeleton, ConfirmDialog, Badge, profileColorSoft, cn,
+  ROUTES_AREA, SIDEBAR_NAV_AREA, PALETTE_AREA
+} from '@hermes/plugin-sdk'
+import { useState, useMemo, useEffect } from 'react'
+import { jsx, jsxs } from 'react/jsx-runtime'
+
+const ID = 'content-pipeline'
+const PATH = '/content'
+const DAY = 86400000
+const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+
+const PLATFORM = {
+  instagram: { label: 'Instagram', short: 'IG', color: 'hsl(330 70% 60%)', limit: 2200 },
+  linkedin: { label: 'LinkedIn', short: 'in', color: 'hsl(210 75% 58%)', limit: 3000 }
+}
+const STATUS = {
+  draft: { label: 'Draft', glyph: '○' },
+  pending_approval: { label: 'Needs approval', glyph: '◐' },
+  approved: { label: 'Approved', glyph: '●' },
+  rejected: { label: 'Rejected', glyph: '✕' },
+  published: { label: 'Published', glyph: '✓' },
+  failed: { label: 'Failed', glyph: '!' },
+  cancelled: { label: 'Cancelled', glyph: '–' }
+}
+
+// ---------- date helpers (local time) ----------
+const startOfDay = d => new Date(d.getFullYear(), d.getMonth(), d.getDate())
+const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n)
+const mondayOf = d => addDays(startOfDay(d), -((d.getDay() + 6) % 7))
+const dayKey = d => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`
+const hhmm = d => d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+const pad = n => String(n).padStart(2, '0')
+const toInput = iso => {
+  if (!iso) return ''
+  const d = new Date(iso)
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+const fromInput = v => (v ? new Date(v).toISOString() : null)
+const fmt = iso => (iso ? new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'Not scheduled')
+
+function monthRange(anchor) {
+  const first = new Date(anchor.getFullYear(), anchor.getMonth(), 1)
+  const s = mondayOf(first)
+  const last = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0)
+  return { start: s, days: Math.ceil(((last - s) / DAY + 1) / 7) * 7 }
+}
+
+// ---------- calendar ----------
+function PostChip({ post, selected, onSelect }) {
+  const plat = PLATFORM[post.platform] || PLATFORM.linkedin
+  const st = STATUS[post.status] || STATUS.draft
+  const dim = post.status === 'cancelled' || post.status === 'published'
+  return jsxs('button', {
+    type: 'button',
+    title: `${plat.label} · ${st.label}\n${post.caption.slice(0, 200)}`,
+    onClick: e => { e.stopPropagation(); onSelect(post.id) },
+    className: cn(
+      'flex w-full items-center gap-1 truncate rounded px-1.5 py-0.5 text-left text-[0.6875rem] leading-4 border-l-2 hover:brightness-110',
+      post.status === 'draft' && 'border-dashed',
+      post.status === 'pending_approval' && 'ring-1 ring-(--ui-accent)',
+      dim && 'opacity-55', post.status === 'cancelled' && 'line-through',
+      selected && 'outline outline-1 outline-(--ui-accent)'
+    ),
+    style: { background: profileColorSoft(plat.color, 20), borderLeftColor: plat.color },
+    children: [
+      jsx('span', { className: 'shrink-0 font-semibold', children: plat.short }),
+      jsx('span', { className: 'shrink-0 tabular-nums text-(--ui-text-tertiary)', children: post.scheduled_at ? hhmm(new Date(post.scheduled_at)) : '' }),
+      jsx('span', { className: 'shrink-0', children: st.glyph }),
+      jsx('span', { className: 'truncate', children: post.caption.split('\n')[0] || '(empty)' })
+    ]
+  })
+}
+
+function DayCell({ date, inMonth, posts, selectedId, onSelect, onAdd }) {
+  const today = dayKey(date) === dayKey(new Date())
+  return jsxs('div', {
+    className: cn('group flex min-h-0 flex-col gap-0.5 border-b border-r border-(--ui-stroke-secondary) p-1', !inMonth && 'opacity-55'),
+    children: [
+      jsxs('div', { className: 'mb-0.5 flex items-center justify-between', children: [
+        jsx('span', {
+          className: cn('rounded-full px-1.5 text-[0.6875rem] tabular-nums', today ? 'bg-(--ui-accent) font-semibold text-(--ui-accent-foreground,white)' : 'text-(--ui-text-secondary)'),
+          children: date.getDate()
+        }),
+        jsx('button', {
+          type: 'button', title: 'New post on this day', onClick: () => onAdd(date),
+          className: 'rounded px-1 text-xs text-(--ui-text-tertiary) opacity-0 hover:bg-(--chrome-action-hover) hover:text-foreground group-hover:opacity-100',
+          children: '+'
+        })
+      ] }),
+      ...posts.map(p => jsx(PostChip, { post: p, selected: selectedId === p.id, onSelect }, p.id))
+    ]
+  })
+}
+
+function Grid({ range, anchor, byDay, selectedId, onSelect, onAdd }) {
+  const cells = []
+  for (let i = 0; i < range.days; i++) {
+    const d = addDays(range.start, i)
+    cells.push(jsx(DayCell, {
+      date: d, inMonth: d.getMonth() === anchor.getMonth(), posts: byDay.get(dayKey(d)) || [], selectedId, onSelect, onAdd
+    }, i))
+  }
+  return jsxs('div', { className: 'flex h-full min-h-0 flex-col', children: [
+    jsx('div', { className: 'grid grid-cols-7 border-b border-(--ui-stroke-secondary) text-[0.6875rem] text-(--ui-text-tertiary)',
+      children: WEEKDAYS.map(w => jsx('div', { className: 'px-2 py-1', children: w }, w)) }),
+    jsx('div', {
+      className: 'grid min-h-0 flex-1 grid-cols-7 overflow-auto border-l border-t border-(--ui-stroke-secondary)',
+      style: { gridTemplateRows: `repeat(${range.days / 7}, minmax(7rem, 1fr))` },
+      children: cells
+    })
+  ] })
+}
+
+// ---------- editor ----------
+function Label({ children }) {
+  return jsx('div', { className: 'mb-1 text-[0.6875rem] uppercase tracking-wide text-(--ui-text-quaternary)', children })
+}
+
+const SELECT_CLS = 'h-8 w-full rounded-md border border-(--ui-stroke-secondary) bg-transparent px-2 text-sm'
+
+function Editor({ post, rest, onClose, onChanged }) {
+  const [f, setF] = useState(() => ({
+    platform: post.platform, caption: post.caption, media: post.media.join('\n'),
+    when: toInput(post.scheduled_at), notes: post.notes
+  }))
+  const [base, setBase] = useState(post.updated_at)
+  const [busy, setBusy] = useState(false)
+  const [rejecting, setRejecting] = useState(false)
+  const [reason, setReason] = useState('')
+  const [del, setDel] = useState(false)
+
+  const server = { platform: post.platform, caption: post.caption, media: post.media.join('\n'), when: toInput(post.scheduled_at), notes: post.notes }
+  const dirty = JSON.stringify(f) !== JSON.stringify({ ...server })
+  const stale = post.updated_at !== base
+
+  useEffect(() => { // pick up edits Hermes made while there are no unsaved changes
+    if (stale && !dirty) { setF({ ...server }); setBase(post.updated_at) }
+  })
+
+  const set = k => v => setF(prev => ({ ...prev, [k]: v }))
+  const plat = PLATFORM[f.platform]
+  const over = f.caption.length > plat.limit
+  const contentChanged = f.platform !== server.platform || f.caption !== server.caption || f.media !== server.media || f.when !== server.when
+  const locksApproval = contentChanged && (post.status === 'approved' || post.status === 'pending_approval')
+
+  const call = async (path, method = 'POST', body, ok) => {
+    setBusy(true)
+    try {
+      const res = await rest(path, { method, body })
+      if (ok) host.notify({ kind: 'success', message: ok })
+      onChanged()
+      return res
+    } catch (e) {
+      host.notifyError(e, 'Request failed')
+      return null
+    } finally { setBusy(false) }
+  }
+  const payload = () => ({
+    platform: f.platform, caption: f.caption, notes: f.notes,
+    media: f.media.split('\n').map(s => s.trim()).filter(Boolean),
+    scheduled_at: fromInput(f.when)
+  })
+  const save = async () => {
+    const res = await call(`/posts/${post.id}`, 'PATCH', payload(), locksApproval ? 'Saved — approval was reset' : 'Saved')
+    if (res) { setBase(res.post.updated_at) }
+    return res
+  }
+  const saveThen = async path => { if (dirty) { const r = await save(); if (!r) return } await call(path, 'POST', undefined, path.endsWith('submit') ? 'Submitted for approval' : undefined) }
+
+  const discuss = async () => {
+    const text = [
+      `Let's work on this ${plat.label} post (content pipeline id: ${post.id}, status: ${post.status}, scheduled: ${fmt(post.scheduled_at)}).`,
+      '', 'Current caption:', '"""', post.caption, '"""', '',
+      'Use the content_get / content_update tools to apply edits. You cannot approve posts; I approve in the Content Pipeline page.',
+      '', 'What I want to change: '
+    ].join('\n')
+    try {
+      await host.newChat()
+      const ok = await host.composer.setDraft(null, text)
+      if (!ok) throw new Error('composer not ready')
+      host.navigate('/')
+    } catch (e) {
+      await window.navigator.clipboard?.writeText?.(text)
+      host.notify({ kind: 'info', message: 'Could not prefill chat — context copied to clipboard' })
+    }
+  }
+
+  const st = STATUS[post.status]
+  const editable = !['published', 'cancelled'].includes(post.status)
+
+  return jsxs('aside', { className: 'flex w-[26rem] shrink-0 flex-col gap-3 overflow-auto border-l border-(--ui-stroke-secondary) p-4', children: [
+    jsxs('div', { className: 'flex items-center justify-between gap-2', children: [
+      jsxs('div', { className: 'flex items-center gap-2', children: [
+        jsx(Badge, { children: `${st.glyph} ${st.label}` }),
+        jsx('span', { className: 'text-xs text-(--ui-text-quaternary)', children: post.id })
+      ] }),
+      jsx(Button, { type: 'button', variant: 'ghost', size: 'sm', onClick: onClose, children: '✕' })
+    ] }),
+
+    stale && dirty && jsxs('div', { className: 'rounded border border-(--ui-accent) p-2 text-xs', children: [
+      'This post was changed elsewhere (Hermes?). ',
+      jsx('button', { type: 'button', className: 'underline', onClick: () => { setF({ ...server }); setBase(post.updated_at) }, children: 'Discard mine and reload' })
+    ] }),
+    post.status === 'approved' && !post.approval_valid && jsx('div', { className: 'rounded border border-(--ui-accent) p-2 text-xs', children: 'Content changed since approval — it will not post until approved again.' }),
+    post.status === 'rejected' && post.rejected_reason && jsx('div', { className: 'rounded border border-(--ui-stroke-secondary) p-2 text-xs', children: `Rejected: ${post.rejected_reason}` }),
+    post.status === 'failed' && post.error && jsx('div', { className: 'rounded border border-(--ui-stroke-secondary) p-2 text-xs', children: `Publish failed: ${post.error}` }),
+
+    jsxs('div', { className: 'grid grid-cols-2 gap-2', children: [
+      jsxs('div', { children: [jsx(Label, { children: 'Platform' }),
+        jsx('select', { className: SELECT_CLS, value: f.platform, disabled: !editable, onChange: e => set('platform')(e.target.value),
+          children: Object.entries(PLATFORM).map(([k, v]) => jsx('option', { value: k, children: v.label }, k)) })] }),
+      jsxs('div', { children: [jsx(Label, { children: 'Posts at' }),
+        jsx(Input, { type: 'datetime-local', value: f.when, disabled: !editable, onChange: e => set('when')(e.target.value) })] })
+    ] }),
+
+    jsxs('div', { children: [
+      jsxs('div', { className: 'flex items-center justify-between', children: [jsx(Label, { children: 'Caption' }),
+        jsx('span', { className: cn('mb-1 text-[0.6875rem] tabular-nums', over ? 'font-semibold text-(--ui-accent)' : 'text-(--ui-text-quaternary)'), children: `${f.caption.length}/${plat.limit}` })] }),
+      jsx(Textarea, { rows: 12, value: f.caption, disabled: !editable, onChange: e => set('caption')(e.target.value) })
+    ] }),
+    jsxs('div', { children: [jsx(Label, { children: f.platform === 'instagram' ? 'Media (required; one path/URL per line)' : 'Media (optional; one path/URL per line)' }),
+      jsx(Textarea, { rows: 3, value: f.media, disabled: !editable, onChange: e => set('media')(e.target.value) })] }),
+    jsxs('div', { children: [jsx(Label, { children: 'Internal notes (never posted)' }),
+      jsx(Textarea, { rows: 2, value: f.notes, disabled: !editable, onChange: e => set('notes')(e.target.value) })] }),
+
+    locksApproval && jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: 'Saving these changes resets approval; you will need to approve again.' }),
+
+    jsxs('div', { className: 'flex flex-wrap gap-2', children: [
+      editable && jsx(Button, { type: 'button', variant: 'outline', disabled: busy || !dirty || over, onClick: save, children: 'Save' }),
+      ['draft', 'rejected', 'failed'].includes(post.status) && jsx(Button, { type: 'button', disabled: busy || over, onClick: () => saveThen(`/posts/${post.id}/submit`), children: 'Submit for approval' }),
+      jsx(Button, { type: 'button', variant: 'outline', onClick: discuss, children: 'Discuss with Hermes' })
+    ] }),
+
+    post.status === 'pending_approval' && jsxs('div', { className: 'space-y-2 rounded border border-(--ui-accent) p-3', children: [
+      jsx('div', { className: 'text-sm font-medium', children: 'Waiting for your approval' }),
+      jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: `Approving locks exactly this text${post.media.length ? ' and media' : ''} for ${fmt(post.scheduled_at)}.` }),
+      dirty
+        ? jsx('div', { className: 'text-xs', children: 'Save your edits first; approval applies to the saved version.' })
+        : !rejecting
+          ? jsxs('div', { className: 'flex gap-2', children: [
+              jsx(Button, { type: 'button', disabled: busy, onClick: () => call(`/posts/${post.id}/approve`, 'POST', undefined, 'Approved'), children: 'Approve' }),
+              jsx(Button, { type: 'button', variant: 'outline', onClick: () => setRejecting(true), children: 'Reject…' })
+            ] })
+          : jsxs('div', { className: 'space-y-2', children: [
+              jsx(Input, { placeholder: 'What should change?', value: reason, onChange: e => setReason(e.target.value) }),
+              jsxs('div', { className: 'flex gap-2', children: [
+                jsx(Button, { type: 'button', disabled: busy, onClick: async () => { await call(`/posts/${post.id}/reject`, 'POST', { reason }, 'Rejected'); setRejecting(false); setReason('') }, children: 'Send back' }),
+                jsx(Button, { type: 'button', variant: 'ghost', onClick: () => setRejecting(false), children: 'Cancel' })
+              ] })
+            ] })
+    ] }),
+
+    post.status === 'approved' && jsxs('div', { className: 'space-y-2 rounded border border-(--ui-stroke-secondary) p-3', children: [
+      jsx('div', { className: 'text-sm', children: `Approved ${fmt(post.approved_at)}. Posts ${fmt(post.scheduled_at)}.` }),
+      jsx(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => call(`/posts/${post.id}/unapprove`, 'POST', undefined, 'Approval revoked'), children: 'Revoke approval' })
+    ] }),
+    post.status === 'published' && post.external_url && jsx(Button, { type: 'button', variant: 'outline', onClick: () => window.open(post.external_url), children: 'Open live post' }),
+
+    post.events?.length > 0 && jsxs('div', { children: [jsx(Label, { children: 'History' }),
+      jsx('ul', { className: 'space-y-1 text-xs text-(--ui-text-tertiary)', children: post.events.slice(0, 12).map((e, i) =>
+        jsx('li', { children: `${new Date(e.ts).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })} · ${e.actor} ${e.kind}${e.detail ? ` — ${e.detail}` : ''}` }, i)) })] }),
+
+    jsxs('div', { className: 'mt-auto flex gap-2 pt-2', children: [
+      post.status !== 'published' && post.status !== 'cancelled' && jsx(Button, { type: 'button', variant: 'ghost', disabled: busy, onClick: () => call(`/posts/${post.id}/cancel`, 'POST', undefined, 'Cancelled'), children: 'Cancel post' }),
+      jsx(Button, { type: 'button', variant: 'ghost', disabled: busy, onClick: () => setDel(true), children: 'Delete' })
+    ] }),
+    jsx(ConfirmDialog, {
+      open: del, onClose: () => setDel(false), destructive: true, title: 'Delete this post?',
+      description: 'Removes it and its history permanently.', confirmLabel: 'Delete',
+      onConfirm: async () => { await rest(`/posts/${post.id}`, { method: 'DELETE' }); onChanged(); onClose() }
+    })
+  ] })
+}
+
+// ---------- page ----------
+function Page({ ctx }) {
+  const qc = useQueryClient()
+  const [anchor, setAnchor] = useState(() => startOfDay(new Date()))
+  const [platform, setPlatform] = useState('all')
+  const [onlyPending, setOnlyPending] = useState(false)
+  const [selected, setSelected] = useState(null)
+  const connection = useValue(host.state.connectionId) || 'local'
+
+  const range = useMemo(() => monthRange(anchor), [anchor])
+  const startISO = range.start.toISOString()
+  const endISO = addDays(range.start, range.days).toISOString()
+  const key = [ID, connection]
+
+  const list = useQuery({
+    queryKey: [...key, 'list', startISO, endISO],
+    queryFn: () => ctx.rest(`/posts?start=${encodeURIComponent(startISO)}&end=${encodeURIComponent(endISO)}`),
+    refetchInterval: 15000, retry: false
+  })
+  const detail = useQuery({
+    queryKey: [...key, 'post', selected], enabled: !!selected, retry: false, refetchInterval: 15000,
+    queryFn: () => ctx.rest(`/posts/${selected}`)
+  })
+  const pendingAll = useQuery({
+    queryKey: [...key, 'pending'], queryFn: () => ctx.rest('/posts?status=pending_approval'), refetchInterval: 15000, retry: false
+  })
+  const refresh = () => qc.invalidateQueries({ queryKey: key })
+
+  useEffect(() => ctx.onEvent?.('plugin.content-pipeline.changed', refresh) ?? host.onEvent('plugin.content-pipeline.changed', refresh), [])
+
+  const posts = (list.data?.posts || []).filter(p => (platform === 'all' || p.platform === platform) && (!onlyPending || p.status === 'pending_approval'))
+  const scheduled = posts.filter(p => p.scheduled_at)
+  const unscheduled = posts.filter(p => !p.scheduled_at)
+  const byDay = useMemo(() => {
+    const m = new Map()
+    for (const p of scheduled) { const k = dayKey(new Date(p.scheduled_at)); if (!m.has(k)) m.set(k, []); m.get(k).push(p) }
+    return m
+  }, [list.data, platform, onlyPending])
+  const pendingCount = pendingAll.data?.posts?.length || 0
+
+  const add = async date => {
+    try {
+      const at = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 9, 0)
+      const res = await ctx.rest('/posts', { method: 'POST', body: { platform: platform === 'instagram' ? 'instagram' : 'linkedin', caption: '', scheduled_at: at.toISOString() } })
+      refresh(); setSelected(res.post.id)
+    } catch (e) { host.notifyError(e, 'Could not create post') }
+  }
+
+  let body
+  if (list.isPending) body = jsx(Skeleton, { className: 'm-4 h-96' })
+  else if (list.isError) body = jsx('div', { className: 'p-6', children: jsx(ErrorState, {
+    title: 'Content Pipeline backend unavailable',
+    description: 'Enable the plugin on the connected server: hermes plugins enable content-pipeline, then restart the gateway.',
+    children: jsx(Button, { type: 'button', variant: 'outline', onClick: () => list.refetch(), children: 'Retry' }) }) })
+  else body = jsx(Grid, { range, anchor, byDay, selectedId: selected, onSelect: setSelected, onAdd: add })
+
+  const shift = n => setAnchor(a => new Date(a.getFullYear(), a.getMonth() + n, 1))
+
+  return jsxs('div', { className: 'flex h-full min-h-0 flex-col', children: [
+    jsxs('div', { className: 'flex flex-wrap items-center gap-2 border-b border-(--ui-stroke-secondary) px-4 py-2', children: [
+      jsx('div', { className: 'mr-2 text-base font-semibold', children: 'Content Pipeline' }),
+      jsx(Button, { type: 'button', variant: 'outline', size: 'sm', onClick: () => shift(-1), children: '‹' }),
+      jsx(Button, { type: 'button', variant: 'outline', size: 'sm', onClick: () => setAnchor(startOfDay(new Date())), children: 'Today' }),
+      jsx(Button, { type: 'button', variant: 'outline', size: 'sm', onClick: () => shift(1), children: '›' }),
+      jsx('div', { className: 'min-w-36 text-sm font-medium', children: anchor.toLocaleDateString([], { month: 'long', year: 'numeric' }) }),
+      jsx(SegmentedControl, { value: platform, onChange: setPlatform, sizing: 'content',
+        options: [{ id: 'all', label: 'All' }, { id: 'instagram', label: 'Instagram' }, { id: 'linkedin', label: 'LinkedIn' }] }),
+      jsx('div', { className: 'ml-auto flex items-center gap-2', children: [
+        pendingCount > 0 && jsx(Button, { key: 'p', type: 'button', variant: onlyPending ? 'default' : 'outline', size: 'sm', onClick: () => setOnlyPending(v => !v), children: `${pendingCount} awaiting approval` }),
+        jsx(Button, { key: 'n', type: 'button', size: 'sm', onClick: () => add(new Date(Date.now() + DAY)), children: '+ New post' })
+      ] })
+    ] }),
+    jsxs('div', { className: 'flex min-h-0 flex-1', children: [
+      jsxs('div', { className: 'flex min-h-0 min-w-0 flex-1 flex-col', children: [
+        unscheduled.length > 0 && jsxs('div', { className: 'flex flex-wrap items-center gap-1.5 border-b border-(--ui-stroke-secondary) px-4 py-1.5', children: [
+          jsx('span', { className: 'text-[0.6875rem] uppercase tracking-wide text-(--ui-text-quaternary)', children: 'Unscheduled' }),
+          ...unscheduled.map(p => jsx('div', { className: 'w-56', children: jsx(PostChip, { post: p, selected: selected === p.id, onSelect: setSelected }) }, p.id))
+        ] }),
+        jsx('div', { className: 'min-h-0 flex-1', children: body })
+      ] }),
+      selected && detail.data?.post && jsx(Editor, { key: selected, post: detail.data.post, rest: ctx.rest, onClose: () => setSelected(null), onChanged: refresh }),
+      selected && detail.isError && jsx('aside', { className: 'w-80 border-l border-(--ui-stroke-secondary) p-4 text-sm', children: 'Post not found.' })
+    ] })
+  ] })
+}
+
+export default {
+  id: ID,
+  name: 'Content Pipeline',
+  register(ctx) {
+    ctx.registerMany([
+      { id: 'page', area: ROUTES_AREA, data: { path: PATH }, render: () => jsx(Page, { ctx }) },
+      { id: 'nav', area: SIDEBAR_NAV_AREA, data: { path: PATH, label: 'Content', codicon: 'megaphone' } },
+      { id: 'open', area: PALETTE_AREA, data: { id: 'content-pipeline.open', label: 'Open Content Pipeline', keywords: ['content', 'instagram', 'linkedin', 'posts', 'approve'], run: () => host.navigate(PATH) } }
+    ])
+  }
+}

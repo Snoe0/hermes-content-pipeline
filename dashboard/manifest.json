@@ -1,0 +1,1 @@
+{ "name": "content-pipeline", "label": "Content Pipeline", "description": "Scheduled Instagram/LinkedIn posts with approval", "icon": "Calendar", "version": "0.1.0", "api": "plugin_api.py" }
