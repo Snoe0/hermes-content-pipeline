@@ -36,9 +36,11 @@ def _now() -> str:
 
 
 def _db_path() -> Path:
-    from hermes_constants import get_hermes_home
+    # One shared store for every profile (the default root), so the calendar looks the same
+    # whichever profile is selected in the app.
+    from hermes_constants import get_default_hermes_root
 
-    d = Path(get_hermes_home()) / "content-pipeline"
+    d = Path(get_default_hermes_root()) / "content-pipeline"
     d.mkdir(parents=True, exist_ok=True)
     return d / "posts.db"
 

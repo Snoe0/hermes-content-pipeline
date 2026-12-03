@@ -52,6 +52,7 @@ _PLAT = {"type": "string", "enum": ["instagram", "linkedin"]}
 
 
 def register(ctx) -> None:
+    sys.modules.pop(_NAME, None)  # reload store.py on plugin reload
     def reg(name, desc, props, required, fn, notify=True):
         ctx.register_tool(
             name=name, toolset="content_pipeline",
