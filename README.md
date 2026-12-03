@@ -37,11 +37,11 @@ Install: `hermes plugins install Snoe0/content-pipeline` (server) and the deskto
   - Settings: `CONTENT_PIPELINE_SCORE_WEIGHTS=views=1,avg_watch=1,comments=1` and `CONTENT_PIPELINE_WINNER_LEAD=0.30`, or the `weights` / `lead` arguments of `content_reel_report`.
 
 ## Public media hosting
-Instagram downloads media from public URLs. Media that are already `https://` URLs are used as is. Local files need a host, chosen with `CONTENT_PIPELINE_MEDIA_HOST`:
+Instagram downloads media from public URLs. Media that are already `https://` URLs are used as is. Meta documents **JPEG** as the supported image format; PNG has worked in a live container test (Dec 2026), but prefer `.jpg` for slides. Local files need a host, chosen with `CONTENT_PIPELINE_MEDIA_HOST`:
 
 | Host | Settings | Notes |
 |---|---|---|
-| `r2` (**default**) | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`; optional `R2_URL_TTL_SECONDS` (default 3600) | Uploads to a **private** Cloudflare R2 bucket, gives Instagram 1-hour presigned HTTPS links, deletes the objects after the attempt (success or failure). No open ports. Missing keys → local files are `blocked`; public URLs still work. |
+| `r2` (**default**) | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`; optional `R2_URL_TTL_SECONDS` (default 3600) | Uploads to a **private** Cloudflare R2 bucket, gives Instagram 1-hour presigned HTTPS links, deletes the objects after the attempt (success or failure). Uploads carry a signed `Content-Type` from the file suffix (`image/jpeg`, `image/png`, `video/mp4`, `video/quicktime`). Instagram accepted these presigned URLs in a live container test. No open ports. Missing keys → local files are `blocked`; public URLs still work. |
 | `ephemeral` | `CONTENT_PIPELINE_PUBLIC_BASE` (e.g. `http://50.6.205.114:8765`), optional `CONTENT_PIPELINE_PUBLIC_PORT`, `CONTENT_PIPELINE_UFW=0` to skip ufw | Serves copies under a random path from this machine for one publish, `ufw allow` only while it runs, all closed/removed in `finally`. Plain HTTP on the VPS IP. |
 | `none` | none | Public URLs only; local files → `blocked`. |
 

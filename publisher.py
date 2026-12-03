@@ -41,6 +41,8 @@ ACCOUNTS = {
 VIDEO_EXT = {".mp4", ".mov", ".m4v"}
 IMAGE_EXT = {".jpg", ".jpeg", ".png"}
 MAX_CAROUSEL = 10
+CONTENT_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".mp4": "video/mp4",
+                 ".m4v": "video/mp4", ".mov": "video/quicktime"}
 TRIAL_STRATEGIES = {"manual": "MANUAL", "auto": "SS_PERFORMANCE"}  # Meta: trial_params.graduation_strategy
 # Executor's createContainer takes camelCase keys (imageUrl -> image_url) and allows extra keys, but whether it
 # forwards (and how it renames) an unlisted nested object is unknown, so both spellings are probed.
@@ -166,8 +168,12 @@ def _sign(key: bytes, msg: str) -> bytes:
 
 
 def presign_s3(method: str, host: str, path: str, *, access_key: str, secret_key: str, region: str,
-               expires: int, now: _dt.datetime, service: str = "s3") -> str:
-    """AWS SigV4 query-string presigned URL (works for Cloudflare R2 with region 'auto')."""
+               expires: int, now: _dt.datetime, service: str = "s3", headers: dict | None = None) -> str:
+    """AWS SigV4 query-string presigned URL (works for Cloudflare R2 with region 'auto').
+
+    ``headers`` (e.g. Content-Type) are signed too, so the request must send exactly those values."""
+    signed = {"host": host, **{k.lower(): str(v).strip() for k, v in (headers or {}).items()}}
+    names = sorted(signed)
     amz_date = now.strftime("%Y%m%dT%H%M%SZ")
     day = now.strftime("%Y%m%d")
     scope = f"{day}/{region}/{service}/aws4_request"
@@ -176,11 +182,12 @@ def presign_s3(method: str, host: str, path: str, *, access_key: str, secret_key
         "X-Amz-Credential": f"{access_key}/{scope}",
         "X-Amz-Date": amz_date,
         "X-Amz-Expires": str(expires),
-        "X-Amz-SignedHeaders": "host",
+        "X-Amz-SignedHeaders": ";".join(names),
     }
     canon_q = "&".join(f"{urllib.parse.quote(k, safe='')}={urllib.parse.quote(v, safe='')}" for k, v in sorted(q.items()))
     canon_path = urllib.parse.quote(path, safe="/-_.~")
-    canonical = "\n".join([method, canon_path, canon_q, f"host:{host}\n", "host", "UNSIGNED-PAYLOAD"])
+    canon_headers = "".join(f"{n}:{signed[n]}\n" for n in names)
+    canonical = "\n".join([method, canon_path, canon_q, canon_headers, ";".join(names), "UNSIGNED-PAYLOAD"])
     to_sign = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canonical.encode()).hexdigest()])
     k = _sign(_sign(_sign(_sign(("AWS4" + secret_key).encode(), day), region), service), "aws4_request")
     sig = hmac.new(k, to_sign.encode(), hashlib.sha256).hexdigest()
@@ -199,9 +206,9 @@ class R2Host:
         self._open = urlopen or (lambda req: urllib.request.urlopen(req, timeout=120))
         self._clock = clock or (lambda: _dt.datetime.now(_dt.timezone.utc))
 
-    def _url(self, method, key, expires=None):
+    def _url(self, method, key, expires=None, headers=None):
         return presign_s3(method, self.host, f"/{self.bucket}/{key}", access_key=self.ak, secret_key=self.sk,
-                          region="auto", expires=expires or self.expires, now=self._clock())
+                          region="auto", expires=expires or self.expires, now=self._clock(), headers=headers)
 
     @contextlib.contextmanager
     def stage(self, media: list[str]):
@@ -214,7 +221,9 @@ class R2Host:
                     continue
                 p = Path(m).expanduser()
                 key = f"{prefix}/{i:02d}{p.suffix.lower()}"
-                req = urllib.request.Request(self._url("PUT", key, 900), data=p.read_bytes(), method="PUT")
+                ctype = CONTENT_TYPES.get(p.suffix.lower(), "application/octet-stream")
+                req = urllib.request.Request(self._url("PUT", key, 900, {"Content-Type": ctype}), data=p.read_bytes(),
+                                             method="PUT", headers={"Content-Type": ctype})
                 try:
                     self._open(req).close()
                 except Exception as e:  # noqa: BLE001

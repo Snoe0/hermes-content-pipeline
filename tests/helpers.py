@@ -90,7 +90,8 @@ class FakeExecutor:
             if inp["containerId"] in self.probe_containers:
                 return ok({"status_code": "ERROR", "status": "Invalid trial_params graduation_strategy", "id": inp["containerId"]})
             st = self.status_seq.pop(0) if self.status_seq else "FINISHED"
-            return ok({"status_code": st, "id": inp["containerId"]})
+            text = {"FINISHED": "Finished: Media has been uploaded and it is ready to be published."}.get(st, st)
+            return ok({"id": inp["containerId"], "status": text, "status_code": st})  # flat, as seen live
         if short == "media.insights":
             names = inp["metric"].split(",")
             if self.bad_metrics & set(names):

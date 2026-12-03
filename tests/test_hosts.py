@@ -34,6 +34,28 @@ class R2(unittest.TestCase):
             self.assertEqual(urls[1], "https://already.public/x.jpg")
         self.assertEqual([r.get_method() for r in reqs], ["PUT", "DELETE"])
 
+    def test_upload_sets_and_signs_content_type(self):
+        reqs = []
+        host = pub.R2Host("acct", "AK", "SK", "bucket", urlopen=lambda r: reqs.append(r) or _Closable())
+        d = Path(tempfile.mkdtemp())
+        for name in ("a.png", "b.JPG", "c.mp4", "d.mov"):
+            (d / name).write_bytes(b"x")
+        with host.stage([str(d / n) for n in ("a.png", "b.JPG", "c.mp4", "d.mov")]):
+            pass
+        puts = [r for r in reqs if r.get_method() == "PUT"]
+        self.assertEqual([r.get_header("Content-type") for r in puts], ["image/png", "image/jpeg", "video/mp4", "video/quicktime"])
+        for r in puts:
+            self.assertIn("X-Amz-SignedHeaders=content-type%3Bhost", r.full_url)
+        gets_and_deletes = [r for r in reqs if r.get_method() == "DELETE"]
+        self.assertTrue(all("X-Amz-SignedHeaders=host&" in r.full_url for r in gets_and_deletes))
+
+    def test_signed_content_type_changes_the_signature(self):
+        now = dt.datetime(2026, 12, 4, tzinfo=dt.timezone.utc)
+        kw = dict(access_key="AK", secret_key="SK", region="auto", expires=900, now=now)
+        a = pub.presign_s3("PUT", "h", "/b/k", headers={"Content-Type": "image/png"}, **kw)
+        b = pub.presign_s3("PUT", "h", "/b/k", headers={"Content-Type": "video/mp4"}, **kw)
+        self.assertNotEqual(a.split("X-Amz-Signature=")[1], b.split("X-Amz-Signature=")[1])
+
     def test_r2_is_the_default(self):
         env = {"R2_ACCOUNT_ID": "a", "R2_ACCESS_KEY_ID": "k", "R2_SECRET_ACCESS_KEY": "s", "R2_BUCKET": "b"}
         host = pub.media_host_from_env(env)
