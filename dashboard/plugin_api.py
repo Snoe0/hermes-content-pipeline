@@ -55,6 +55,9 @@ class PostIn(BaseModel):
     notes: str = ""
     account: Optional[str] = None
     options: Optional[dict] = None
+    trial: Optional[str] = None
+    variant: Optional[str] = None
+    reel_id: Optional[str] = None
 
 
 class PostPatch(BaseModel):
@@ -65,6 +68,9 @@ class PostPatch(BaseModel):
     notes: Optional[str] = None
     account: Optional[str] = None
     options: Optional[dict] = None
+    trial: Optional[str] = None
+    variant: Optional[str] = None
+    reel_id: Optional[str] = None
 
 
 class Reason(BaseModel):
@@ -92,7 +98,8 @@ def get_post(post_id: str):
 @router.post("/posts")
 def create(body: PostIn):
     return {"post": _run(_s().create_post, body.platform, body.caption, body.media, body.scheduled_at, body.notes, actor="user",
-                         account=body.account, options=body.options)}
+                         account=body.account, options=body.options, trial=body.trial, variant=body.variant,
+                         reel_id=body.reel_id)}
 
 
 @router.patch("/posts/{post_id}")
@@ -130,6 +137,33 @@ def cancel(post_id: str):
 def delete(post_id: str):
     _run(_s().delete, post_id)
     return {"ok": True}
+
+
+@router.get("/reels")
+def reels(reel_id: Optional[str] = None):
+    """Hook-variant comparison per reel_id (latest insight snapshots, history, winner score)."""
+    import os
+
+    s = _s()
+    sc_path = Path(__file__).resolve().parent.parent / "scoring.py"
+    spec = importlib.util.spec_from_file_location("hermes_content_pipeline_scoring", sc_path)
+    sc = sys.modules.get("hermes_content_pipeline_scoring")
+    if sc is None:
+        sc = importlib.util.module_from_spec(spec)
+        sys.modules["hermes_content_pipeline_scoring"] = sc
+        spec.loader.exec_module(sc)
+    try:
+        w = sc.parse_weights(os.environ.get("CONTENT_PIPELINE_SCORE_WEIGHTS"))
+        lead = float(os.environ.get("CONTENT_PIPELINE_WINNER_LEAD") or sc.DEFAULT_LEAD)
+    except ValueError as e:
+        raise HTTPException(500, f"bad scoring settings: {e}")
+    return {"reels": s.reel_report(reel_id, w, lead), "weights": w, "lead": lead}
+
+
+@router.get("/posts/{post_id}/insights")
+def post_insights(post_id: str):
+    s = _s()
+    return {"history": s.insight_history(post_id)}
 
 
 IMG_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp"}

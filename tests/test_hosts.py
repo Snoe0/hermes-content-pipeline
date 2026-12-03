@@ -34,10 +34,31 @@ class R2(unittest.TestCase):
             self.assertEqual(urls[1], "https://already.public/x.jpg")
         self.assertEqual([r.get_method() for r in reqs], ["PUT", "DELETE"])
 
-    def test_missing_settings_blocked(self):
+    def test_r2_is_the_default(self):
+        env = {"R2_ACCOUNT_ID": "a", "R2_ACCESS_KEY_ID": "k", "R2_SECRET_ACCESS_KEY": "s", "R2_BUCKET": "b"}
+        host = pub.media_host_from_env(env)
+        self.assertIsInstance(host, pub.R2Host)
+        self.assertIn("X-Amz-Expires=3600", host._url("GET", "k"))
+
+    def test_missing_settings_block_local_files_only(self):
+        host = pub.media_host_from_env({"R2_BUCKET": "b"})
         with self.assertRaises(pub.MediaHostUnavailable) as e:
-            pub.media_host_from_env({"CONTENT_PIPELINE_MEDIA_HOST": "r2", "R2_BUCKET": "b"})
+            with host.stage(["/root/a.png"]):
+                pass
         self.assertTrue(e.exception.blocked)
+        self.assertIn("R2_ACCOUNT_ID", str(e.exception))
+        with host.stage(["https://x/a.png"]) as urls:
+            self.assertEqual(urls, ["https://x/a.png"])
+
+    def test_objects_deleted_when_publishing_fails(self):
+        reqs = []
+        host = pub.R2Host("acct", "AK", "SK", "bucket", urlopen=lambda r: reqs.append(r) or _Closable())
+        f = Path(tempfile.mkdtemp()) / "v.mp4"
+        f.write_bytes(b"mp4")
+        with self.assertRaises(RuntimeError):
+            with host.stage([str(f)]):
+                raise RuntimeError("container ERROR")
+        self.assertEqual([r.get_method() for r in reqs], ["PUT", "DELETE"])
 
 
 class _Closable:

@@ -17,7 +17,8 @@ def approved(s, **kw):
     args = dict(platform="instagram", caption=CAP, media=IMGS, scheduled_at=WHEN, account="business")
     args.update(kw)
     p = s.create_post(args.pop("platform"), args.pop("caption"), args.pop("media"), args.pop("scheduled_at"),
-                      account=args.pop("account"), options=args.pop("options", None))
+                      account=args.pop("account"), options=args.pop("options", None), trial=args.pop("trial", None),
+                      variant=args.pop("variant", None), reel_id=args.pop("reel_id", None))
     s.submit(p["id"])
     return s.approve(p["id"])
 
@@ -146,21 +147,12 @@ class Publishing(unittest.TestCase):
         s = fresh_store()
         ex = FakeExecutor()
         wire(s, ex)
-        p = approved(s, media=["https://x/reel.mp4"], options={"trial_reel": "manual"})
+        p = approved(s, media=["https://x/reel.mp4"], trial="manual")
         [r] = s.publish_due(now=PAST)
         self.assertEqual(r["result"], "blocked")
-        self.assertIn("trial", r["reason"])
+        self.assertIn("CONTENT_PIPELINE_TRIAL_REELS", r["reason"])
         self.assertEqual(ex.calls, [])
         self.assertEqual(s.get_post(p["id"])["status"], "approved")
-
-    def test_trial_reel_when_enabled(self):
-        s = fresh_store()
-        ex = FakeExecutor()
-        wire(s, ex, allow_trial=True)
-        approved(s, media=["https://x/reel.mp4"], options={"trial_reel": "performance"})
-        s.publish_due(now=PAST)
-        create = [p_["input"] for path, p_ in ex.calls if path.endswith("createContainer")][0]
-        self.assertEqual(create["trialParams"], {"graduationStrategy": "SS_PERFORMANCE"})
 
 
 class Safety(unittest.TestCase):

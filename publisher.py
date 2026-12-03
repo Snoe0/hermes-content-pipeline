@@ -41,7 +41,15 @@ ACCOUNTS = {
 VIDEO_EXT = {".mp4", ".mov", ".m4v"}
 IMAGE_EXT = {".jpg", ".jpeg", ".png"}
 MAX_CAROUSEL = 10
-TRIAL_STRATEGIES = {"manual": "MANUAL", "performance": "SS_PERFORMANCE"}
+TRIAL_STRATEGIES = {"manual": "MANUAL", "auto": "SS_PERFORMANCE"}  # Meta: trial_params.graduation_strategy
+# Executor's createContainer takes camelCase keys (imageUrl -> image_url) and allows extra keys, but whether it
+# forwards (and how it renames) an unlisted nested object is unknown, so both spellings are probed.
+TRIAL_FORMS = (("trial_params", "graduation_strategy"), ("trialParams", "graduationStrategy"))
+TRIAL_PROBE_VALUE = "NOT_A_STRATEGY_PROBE"
+_TRIAL_ERR = re.compile(r"trial|graduation", re.I)
+REEL_METRICS = ("views", "reach", "likes", "comments", "shares", "saved", "total_interactions",
+                "ig_reels_avg_watch_time", "ig_reels_video_view_total_time", "reels_skip_rate")
+FEED_METRICS = ("views", "reach", "likes", "comments", "shares", "saved", "total_interactions")
 
 
 class PublishError(RuntimeError):
@@ -66,6 +74,10 @@ class ExecutorUnavailable(Blocked):
 
 class MediaHostUnavailable(Blocked):
     pass
+
+
+class TrialUnconfirmed(Blocked):
+    """We could not prove Executor passes the trial setting to Instagram, so the reel is not published."""
 
 
 # ---- Executor -------------------------------------------------------------------------------
@@ -284,22 +296,41 @@ class EphemeralHttpHost:
             shutil.rmtree(root, ignore_errors=True)
 
 
+class _NoHost(PublicUrlsOnly):
+    """Hosting isn't usable (e.g. R2 settings missing): public URLs still pass, local files are blocked."""
+
+    def __init__(self, reason):
+        self.reason = reason
+
+    @contextlib.contextmanager
+    def stage(self, media: list[str]):
+        if any(not is_url(m) for m in media):
+            raise MediaHostUnavailable(self.reason)
+        yield list(media)
+
+
+R2_ENV = ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET")
+
+
 def media_host_from_env(env=None):
+    """CONTENT_PIPELINE_MEDIA_HOST: r2 (default) | ephemeral | none."""
     env = os.environ if env is None else env
-    kind = (env.get("CONTENT_PIPELINE_MEDIA_HOST") or "none").strip().lower()
+    kind = (env.get("CONTENT_PIPELINE_MEDIA_HOST") or "r2").strip().lower()
     if kind == "r2":
-        need = ["R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET"]
-        missing = [k for k in need if not env.get(k)]
+        missing = [k for k in R2_ENV if not env.get(k)]
         if missing:
-            raise MediaHostUnavailable(f"R2 media host is missing {', '.join(missing)}")
-        return R2Host(env["R2_ACCOUNT_ID"], env["R2_ACCESS_KEY_ID"], env["R2_SECRET_ACCESS_KEY"], env["R2_BUCKET"])
+            return _NoHost(f"local media need the R2 media host, which is missing {', '.join(missing)} in the server .env")
+        return R2Host(env["R2_ACCOUNT_ID"], env["R2_ACCESS_KEY_ID"], env["R2_SECRET_ACCESS_KEY"], env["R2_BUCKET"],
+                      expires=int(env.get("R2_URL_TTL_SECONDS") or 3600))
     if kind == "ephemeral":
         base = env.get("CONTENT_PIPELINE_PUBLIC_BASE")
         if not base:
-            raise MediaHostUnavailable("ephemeral media host needs CONTENT_PIPELINE_PUBLIC_BASE (e.g. http://50.6.205.114:8765)")
+            return _NoHost("ephemeral media host needs CONTENT_PIPELINE_PUBLIC_BASE (e.g. http://50.6.205.114:8765)")
         port = int(env.get("CONTENT_PIPELINE_PUBLIC_PORT") or urllib.parse.urlparse(base).port or 8765)
         return EphemeralHttpHost(base, port, firewall=env.get("CONTENT_PIPELINE_UFW", "1") != "0")
-    return PublicUrlsOnly()
+    if kind == "none":
+        return PublicUrlsOnly()
+    return _NoHost(f"unknown CONTENT_PIPELINE_MEDIA_HOST {kind!r} (use r2, ephemeral or none)")
 
 
 # ---- publisher ------------------------------------------------------------------------------
@@ -334,13 +365,14 @@ class InstagramPublisher:
     P_PUBLISH = "tools.instagram.publishing.publish"
     P_LIST = "tools.instagram.media.list"
     P_GET = "tools.instagram.media.get"
+    P_INSIGHTS = "tools.instagram.media.insights"
 
     def __init__(self, executor, host=None, *, accounts=None, sleep=time.sleep, poll_every=10.0,
-                 poll_timeout=300.0, allow_trial=False, dup_window=25):
+                 poll_timeout=300.0, allow_trial=False, dup_window=25, probe_polls=3):
         self.ex, self.host = executor, host
         self.accounts = accounts or ACCOUNTS
         self.sleep, self.poll_every, self.poll_timeout = sleep, poll_every, poll_timeout
-        self.allow_trial, self.dup_window = allow_trial, dup_window
+        self.allow_trial, self.dup_window, self.probe_polls = allow_trial, dup_window, probe_polls
 
     # -- checks (read-only) --
     def account_id(self, post) -> str:
@@ -352,21 +384,23 @@ class InstagramPublisher:
         return self.accounts[acc]
 
     def plan(self, post) -> dict:
-        media, opts = post.get("media") or [], post.get("options") or {}
+        media = post.get("media") or []
         if not media:
             raise PublishError("no media")
         if len(media) > MAX_CAROUSEL:
             raise PublishError(f"Instagram carousels take at most {MAX_CAROUSEL} items")
         kinds = [media_kind(m) for m in media]
         kind = "carousel" if len(media) > 1 else ("reel" if kinds[0] == "video" else "image")
-        if opts.get("trial_reel"):
+        trial = post.get("trial") or "off"
+        if trial != "off":
+            if trial not in TRIAL_STRATEGIES:
+                raise PublishError(f"unknown trial setting {trial!r}")
             if kind != "reel":
-                raise PublishError("trial_reel only applies to a single-video reel")
+                raise PublishError("trial only applies to a single-video reel")
             if not self.allow_trial:
-                raise Blocked("trial reels aren't in Executor's createContainer signature, so the flag could be "
-                              "silently dropped and the reel shown to followers; set CONTENT_PIPELINE_TRIAL_REELS=1 "
-                              "only after confirming Executor forwards trialParams")
-        return {"kind": kind, "kinds": kinds}
+                raise Blocked("trial reels are switched off (CONTENT_PIPELINE_TRIAL_REELS is not 1). Run "
+                              "content_trial_check once with a test video, then turn them on")
+        return {"kind": kind, "kinds": kinds, "trial": trial}
 
     def check_quota(self, acc):
         v = self.ex.call(self.P_LIMIT, acc, {})
@@ -381,12 +415,16 @@ class InstagramPublisher:
             raise Blocked(f"Instagram publishing quota used up ({used}/{total} in 24h)")
         return int(total) - int(used)
 
-    def find_duplicate(self, acc, caption):
-        v = self.ex.call(self.P_LIST, acc, {"limit": self.dup_window, "fields": "id,caption,permalink,timestamp,media_type"})
+    def recent_media(self, acc, limit=None):
+        v = self.ex.call(self.P_LIST, acc, {"limit": limit or self.dup_window,
+                                            "fields": "id,caption,permalink,timestamp,media_type,media_product_type"})
         rows = _items(v)
         if rows is None:
-            raise Blocked(f"couldn't read recent media to check for duplicates: {str(v)[:200]}")
-        rows = [r for r in rows if isinstance(r, dict)]
+            raise Blocked(f"couldn't read recent media: {str(v)[:200]}")
+        return [r for r in rows if isinstance(r, dict)]
+
+    def find_duplicate(self, acc, caption):
+        rows = self.recent_media(acc)
         if rows and not any("caption" in r for r in rows):
             # The fields were ignored (ids only): we can't tell, so refuse rather than risk a double post.
             raise Blocked("media.list didn't return captions; can't rule out a duplicate")
@@ -404,19 +442,61 @@ class InstagramPublisher:
         dup = self.find_duplicate(acc, post.get("caption", ""))
         return {"account": post["account"], **plan, "quota_left": left, "duplicate": dup}
 
-    # -- publish --
+    # -- containers --
+    def _status(self, acc, cid):
+        v = self.ex.call(self.P_STATUS, acc, {"containerId": cid})
+        detail = v.get("status") if isinstance(v, dict) else None
+        return _status(v), str(detail or "")
+
     def _wait(self, acc, cid, label):
         waited = 0.0
         while True:
-            st = _status(self.ex.call(self.P_STATUS, acc, {"containerId": cid}))
+            st, detail = self._status(acc, cid)
             if st in ("FINISHED", "PUBLISHED"):
                 return
             if st in ("ERROR", "EXPIRED"):
-                raise PublishError(f"{label} container {cid} is {st}")
+                raise PublishError(f"{label} container {cid} is {st}" + (f": {detail}" if detail and detail != st else ""))
             if waited >= self.poll_timeout:
                 raise PublishError(f"{label} container {cid} still {st or 'unknown'} after {int(waited)}s")
             self.sleep(self.poll_every)
             waited += self.poll_every
+
+    def probe_trial(self, acc, video_url, log=lambda m: None) -> dict:
+        """Prove Executor forwards the trial setting, without risking an audience.
+
+        Creates a REELS container with an INVALID graduation_strategy. If Instagram rejects it with a
+        trial-related error (at creation or while processing), the field reached Instagram and that
+        spelling is used. If the container is accepted, the field was dropped (the probe container is
+        never published and expires in 24h). Anything else is inconclusive. Never publishes.
+        """
+        tried = []
+        for key, sub in TRIAL_FORMS:
+            body = {"mediaType": "REELS", "videoUrl": video_url, key: {sub: TRIAL_PROBE_VALUE}}
+            try:
+                cid = _id(self.ex.call(self.P_CREATE, acc, body), "createContainer")
+            except ExecutorUnavailable:
+                raise
+            except PublishError as e:
+                if _TRIAL_ERR.search(str(e)):
+                    log(f"trial probe: {key} reached Instagram (rejected: {str(e)[:160]})")
+                    return {"key": key, "sub": sub, "evidence": str(e)[:300], "tried": tried}
+                tried.append({"key": key, "result": "inconclusive error", "error": str(e)[:300]})
+                continue
+            verdict = {"key": key, "result": "accepted (setting dropped)", "container": cid}
+            for _ in range(self.probe_polls):
+                st, detail = self._status(acc, cid)
+                if st == "ERROR" and _TRIAL_ERR.search(detail):
+                    log(f"trial probe: {key} reached Instagram (container ERROR: {detail[:160]})")
+                    return {"key": key, "sub": sub, "evidence": detail[:300], "tried": tried}
+                if st in ("ERROR", "EXPIRED"):
+                    verdict = {"key": key, "result": f"container {st}, not trial-related", "detail": detail[:300]}
+                    break
+                if st == "FINISHED":
+                    break
+                self.sleep(self.poll_every)
+            tried.append(verdict)
+        raise TrialUnconfirmed("could not confirm that Executor passes the trial setting to Instagram, so this "
+                               "reel would reach followers; not publishing. Probe: " + json.dumps(tried)[:600])
 
     def _containers(self, acc, post, plan, urls, log):
         caption, opts = post.get("caption", ""), post.get("options") or {}
@@ -431,22 +511,24 @@ class InstagramPublisher:
             log(f"{len(children)} carousel items created")
             body = {"mediaType": "CAROUSEL", "children": children, "caption": caption}
         elif plan["kind"] == "reel":
-            body = {"mediaType": "REELS", "videoUrl": urls[0], "caption": caption,
-                    "shareToFeed": bool(opts.get("share_to_feed", True))}
-            if opts.get("trial_reel"):
-                body["trialParams"] = {"graduationStrategy": TRIAL_STRATEGIES[opts["trial_reel"]]}
+            body = {"mediaType": "REELS", "videoUrl": urls[0], "caption": caption}
+            if plan["trial"] != "off":
+                form = self.probe_trial(acc, urls[0], log)  # raises TrialUnconfirmed (blocked) if not proven
+                body[form["key"]] = {form["sub"]: TRIAL_STRATEGIES[plan["trial"]]}
+            else:
+                body["shareToFeed"] = bool(opts.get("share_to_feed", True))
         else:
             body = {"imageUrl": urls[0], "caption": caption}
         cid = _id(self.ex.call(self.P_CREATE, acc, body), "createContainer")
         self._wait(acc, cid, plan["kind"])
         return cid
 
-    def _permalink(self, acc, media_id):
+    def _media(self, acc, media_id, fields="permalink,media_type,media_product_type,timestamp"):
         with contextlib.suppress(Exception):
-            v = self.ex.call(self.P_GET, acc, {"mediaId": media_id, "fields": "permalink,media_type,timestamp"})
-            if isinstance(v, dict) and v.get("permalink"):
-                return v["permalink"]
-        return None
+            v = self.ex.call(self.P_GET, acc, {"mediaId": media_id, "fields": fields})
+            if isinstance(v, dict):
+                return v
+        return {}
 
     def __call__(self, post, log=lambda msg: None) -> dict:
         acc = self.account_id(post)
@@ -458,7 +540,7 @@ class InstagramPublisher:
         host = self.host or PublicUrlsOnly()
         with host.stage(list(post["media"])) as urls:
             cid = self._containers(acc, post, plan, urls, log)
-            log(f"container {cid} ready")
+            log(f"container {cid} ready" + (f" (trial: {plan['trial']})" if plan["trial"] != "off" else ""))
             try:
                 res = self.ex.call(self.P_PUBLISH, acc, {"containerId": cid})
                 media_id = _id(res, "publish")
@@ -471,7 +553,86 @@ class InstagramPublisher:
                 if dup:
                     return {"url": dup.get("url"), "media_id": dup.get("id"), "recovered": True}
                 raise PublishError(f"publish call failed ({e}); media.list shows it is not live. Not retried.") from e
-        return {"url": self._permalink(acc, media_id), "media_id": media_id}
+        m = self._media(acc, media_id)
+        return {"url": m.get("permalink"), "media_id": media_id, "product_type": m.get("media_product_type")}
+
+    # -- trial check (for a human/agent, never publishes) --
+    def trial_check(self, account, video, trial="manual", log=lambda m: None) -> dict:
+        """Run the probe, then build a REAL trial container from ``video`` and wait for FINISHED.
+        The container is never published; Instagram expires it after 24h."""
+        acc = self.account_id({"account": account})
+        if trial not in TRIAL_STRATEGIES:
+            raise PublishError(f"trial must be one of {sorted(TRIAL_STRATEGIES)}")
+        if media_kind(video) != "video":
+            raise PublishError("trial check needs a video (.mp4/.mov)")
+        host = self.host or PublicUrlsOnly()
+        with host.stage([video]) as urls:
+            form = self.probe_trial(acc, urls[0], log)
+            body = {"mediaType": "REELS", "videoUrl": urls[0], "caption": "trial check (never published)",
+                    form["key"]: {form["sub"]: TRIAL_STRATEGIES[trial]}}
+            cid = _id(self.ex.call(self.P_CREATE, acc, body), "createContainer")
+            self._wait(acc, cid, "trial check")
+        return {"ok": True, "forwarded_as": form["key"], "probe_evidence": form["evidence"], "container": cid,
+                "status": "FINISHED", "published": False,
+                "note": "Container built with the trial setting and left unpublished; it expires in 24h."}
+
+    # -- insights (read-only) --
+    def resolve_media_id(self, acc, permalink):
+        if not permalink:
+            return None
+        for r in self.recent_media(acc, limit=50):
+            if r.get("permalink") == permalink:
+                return r.get("id")
+        return None
+
+    def insights(self, post) -> dict:
+        """{"media_id", "metrics": {name: number}, "errors": {name: msg}} for one published post."""
+        acc = self.account_id(post)
+        media_id = post.get("external_id") or self.resolve_media_id(acc, post.get("external_url"))
+        if not media_id:
+            raise PublishError("can't find this post's Instagram media id (no external_id and its permalink "
+                               "isn't in the last 50 posts)")
+        is_reel = len(post.get("media") or []) == 1 and media_kind(post["media"][0]) == "video"
+        names = REEL_METRICS if is_reel else FEED_METRICS
+        metrics, errors = {}, {}
+        try:
+            metrics = parse_insights(self.ex.call(self.P_INSIGHTS, acc, {"mediaId": media_id, "metric": ",".join(names)}))
+        except ExecutorUnavailable:
+            raise
+        except PublishError:
+            for n in names:  # one bad metric fails the whole Graph call; fall back to one at a time
+                try:
+                    metrics.update(parse_insights(self.ex.call(self.P_INSIGHTS, acc, {"mediaId": media_id, "metric": n})))
+                except ExecutorUnavailable:
+                    raise
+                except PublishError as e:
+                    errors[n] = str(e)[:200]
+        for n in names:
+            if n not in metrics and n not in errors:
+                errors[n] = "not returned"
+        return {"media_id": media_id, "metrics": metrics, "errors": errors, "kind": "reel" if is_reel else "feed"}
+
+
+def parse_insights(v) -> dict:
+    """Graph insights -> {name: number}. Accepts {data:[{name, values:[{value}]}]} or {data:[{name,
+    total_value:{value}}]} or a flat {name: value} dict."""
+    rows = _items(v)
+    out = {}
+    if rows is None and isinstance(v, dict):
+        return {k: x for k, x in v.items() if isinstance(x, (int, float))}
+    for r in rows or []:
+        if not isinstance(r, dict) or not r.get("name"):
+            continue
+        val = None
+        if isinstance(r.get("total_value"), dict):
+            val = r["total_value"].get("value")
+        elif r.get("values"):
+            val = (r["values"][-1] or {}).get("value")
+        elif "value" in r:
+            val = r["value"]
+        if isinstance(val, (int, float)):
+            out[r["name"]] = val
+    return out
 
 
 def build(dispatch, env=None):

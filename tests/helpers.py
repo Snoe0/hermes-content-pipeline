@@ -40,7 +40,8 @@ def fail(message):
 class FakeExecutor:
     """Records every call; answers from scripted handlers. ``dispatch`` has the registry's signature."""
 
-    def __init__(self, quota_used=0, recent=None, status_seq=None, publish=None, create_fail=None):
+    def __init__(self, quota_used=0, recent=None, status_seq=None, publish=None, create_fail=None,
+                 trial_mode="reject_create", trial_key="trial_params", insights=None, bad_metrics=()):
         self.calls = []
         self.quota_used = quota_used
         self.recent = list(recent or [])
@@ -49,6 +50,12 @@ class FakeExecutor:
         self.create_fail = create_fail
         self.n = 0
         self.live = []
+        # trial_mode: how Instagram reacts to an INVALID graduation_strategy that reaches it.
+        #   reject_create | reject_status | drop (Executor drops the field) | unrelated (some other error)
+        self.trial_mode, self.trial_key = trial_mode, trial_key
+        self.probe_containers = set()
+        self.insights = insights or {}
+        self.bad_metrics = set(bad_metrics)
 
     def dispatch(self, tool, args):
         assert tool == "mcp__executor__execute", tool
@@ -66,14 +73,33 @@ class FakeExecutor:
         if short == "publishing.createContainer":
             if self.create_fail:
                 return fail(self.create_fail)
+            probe = any(isinstance(v, dict) and "NOT_A_STRATEGY_PROBE" in v.values() for v in inp.values())
+            if probe:
+                forwarded = self.trial_key in inp and self.trial_mode != "drop"
+                if self.trial_mode == "unrelated":
+                    return fail("Media download has failed. The media URI doesn't meet our requirements.")
+                if forwarded and self.trial_mode == "reject_create":
+                    return fail("(#100) Invalid parameter: trial_params.graduation_strategy must be MANUAL or SS_PERFORMANCE")
+                self.n += 1
+                if forwarded and self.trial_mode == "reject_status":
+                    self.probe_containers.add(f"c{self.n}")
+                return ok({"id": f"c{self.n}"})
             self.n += 1
             return ok({"id": f"c{self.n}"})
         if short == "publishing.getContainerStatus":
+            if inp["containerId"] in self.probe_containers:
+                return ok({"status_code": "ERROR", "status": "Invalid trial_params graduation_strategy", "id": inp["containerId"]})
             st = self.status_seq.pop(0) if self.status_seq else "FINISHED"
             return ok({"status_code": st, "id": inp["containerId"]})
+        if short == "media.insights":
+            names = inp["metric"].split(",")
+            if self.bad_metrics & set(names):
+                return fail(f"(#100) metric[0] must be one of the following values: views, reach (got {inp['metric']})")
+            return ok({"data": [{"name": n, "period": "lifetime", "values": [{"value": self.insights[n]}], "id": f"{inp['mediaId']}/insights/{n}/lifetime"}
+                                for n in names if n in self.insights]})
         if short == "publishing.publish":
             parent = inp["containerId"]
-            caption = next((p["input"].get("caption") for pth, p in self.calls
+            caption = next((p["input"].get("caption") for pth, p in reversed(self.calls)
                             if pth.endswith("createContainer") and p["input"].get("caption") is not None), "")
             if self.publish in ("error_but_live", None):
                 self.live.append({"id": "m1", "caption": caption, "permalink": "https://www.instagram.com/p/LIVE1/"})
@@ -83,7 +109,7 @@ class FakeExecutor:
                 return json.dumps({"error": "Tool execution failed: TimeoutError"})
             return ok({"id": "m1", "container": parent, "account": acc})
         if short == "media.get":
-            return ok({"id": inp["mediaId"], "permalink": "https://www.instagram.com/p/LIVE1/"})
+            return ok({"id": inp["mediaId"], "permalink": "https://www.instagram.com/p/LIVE1/", "media_product_type": "REELS"})
         raise AssertionError(f"unexpected executor path {path}")
 
     def paths(self):
