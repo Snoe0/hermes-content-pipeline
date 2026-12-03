@@ -9,7 +9,7 @@ import { useState, useMemo, useEffect } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'content-pipeline'
-const VERSION = 'v0.3'
+const VERSION = 'v0.3.1'
 const PATH = '/content'
 const DAY = 86400000
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']

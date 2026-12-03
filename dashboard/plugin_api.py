@@ -141,9 +141,17 @@ def media(path: str, w: int = 640):
     p = Path(path).expanduser()
     try:
         p = p.resolve(strict=True)
-        p.relative_to(Path.home().resolve())
-    except (OSError, ValueError):
-        raise HTTPException(404, "file not found")
+    except OSError:
+        raise HTTPException(404, f"file not found on the server: {path}")
+    roots = {Path.home().resolve(), Path("/root")}
+    try:
+        from hermes_constants import get_default_hermes_root
+
+        roots.add(Path(get_default_hermes_root()).resolve())
+    except Exception:
+        pass
+    if not any(p.is_relative_to(r) for r in roots if r.exists()):
+        raise HTTPException(403, "path is outside the allowed folders")
     ext = p.suffix.lower()
     if ext in VID_EXT:
         return {"kind": "video", "name": p.name}
