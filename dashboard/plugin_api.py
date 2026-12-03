@@ -53,6 +53,8 @@ class PostIn(BaseModel):
     media: list[str] = []
     scheduled_at: Optional[str] = None
     notes: str = ""
+    account: Optional[str] = None
+    options: Optional[dict] = None
 
 
 class PostPatch(BaseModel):
@@ -61,6 +63,8 @@ class PostPatch(BaseModel):
     media: Optional[list[str]] = None
     scheduled_at: Optional[str] = None
     notes: Optional[str] = None
+    account: Optional[str] = None
+    options: Optional[dict] = None
 
 
 class Reason(BaseModel):
@@ -87,7 +91,8 @@ def get_post(post_id: str):
 
 @router.post("/posts")
 def create(body: PostIn):
-    return {"post": _run(_s().create_post, body.platform, body.caption, body.media, body.scheduled_at, body.notes, actor="user")}
+    return {"post": _run(_s().create_post, body.platform, body.caption, body.media, body.scheduled_at, body.notes, actor="user",
+                         account=body.account, options=body.options)}
 
 
 @router.patch("/posts/{post_id}")

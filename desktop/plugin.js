@@ -9,7 +9,7 @@ import { useState, useMemo, useEffect } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'content-pipeline'
-const VERSION = 'v0.4'
+const VERSION = 'v0.5'
 const PATH = '/content'
 const DAY = 86400000
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
@@ -18,10 +18,12 @@ const PLATFORM = {
   instagram: { label: 'Instagram', short: 'IG', color: 'hsl(330 70% 60%)', limit: 2200 },
   linkedin: { label: 'LinkedIn', short: 'in', color: 'hsl(210 75% 58%)', limit: 3000 }
 }
+const ACCOUNTS = { personal: 'Personal · yurikorolevonline', business: 'Business · muntin.studio' }
 const STATUS = {
   draft: { label: 'Draft', glyph: '○' },
   pending_approval: { label: 'Needs approval', glyph: '◐' },
   approved: { label: 'Approved', glyph: '●' },
+  publishing: { label: 'Publishing', glyph: '↻' },
   rejected: { label: 'Rejected', glyph: '✕' },
   published: { label: 'Published', glyph: '✓' },
   failed: { label: 'Failed', glyph: '!' },
@@ -210,7 +212,7 @@ const SELECT_CLS = 'h-8 w-full rounded-md border border-(--ui-stroke-secondary) 
 function Editor({ ctx, post, rest, onClose, onChanged }) {
   const [f, setF] = useState(() => ({
     platform: post.platform, caption: post.caption, media: post.media.join('\n'),
-    when: toInput(post.scheduled_at), notes: post.notes
+    when: toInput(post.scheduled_at), notes: post.notes, account: post.account || ''
   }))
   const [base, setBase] = useState(post.updated_at)
   const [busy, setBusy] = useState(false)
@@ -218,7 +220,7 @@ function Editor({ ctx, post, rest, onClose, onChanged }) {
   const [reason, setReason] = useState('')
   const [del, setDel] = useState(false)
 
-  const server = { platform: post.platform, caption: post.caption, media: post.media.join('\n'), when: toInput(post.scheduled_at), notes: post.notes }
+  const server = { platform: post.platform, caption: post.caption, media: post.media.join('\n'), when: toInput(post.scheduled_at), notes: post.notes, account: post.account || '' }
   const dirty = JSON.stringify(f) !== JSON.stringify({ ...server })
   const stale = post.updated_at !== base
 
@@ -229,7 +231,7 @@ function Editor({ ctx, post, rest, onClose, onChanged }) {
   const set = k => v => setF(prev => ({ ...prev, [k]: v }))
   const plat = PLATFORM[f.platform]
   const over = f.caption.length > plat.limit
-  const contentChanged = f.platform !== server.platform || f.caption !== server.caption || f.media !== server.media || f.when !== server.when
+  const contentChanged = f.platform !== server.platform || f.caption !== server.caption || f.media !== server.media || f.when !== server.when || f.account !== server.account
   const locksApproval = contentChanged && (post.status === 'approved' || post.status === 'pending_approval')
 
   const call = async (path, method = 'POST', body, ok) => {
@@ -246,6 +248,7 @@ function Editor({ ctx, post, rest, onClose, onChanged }) {
   }
   const payload = () => ({
     platform: f.platform, caption: f.caption, notes: f.notes,
+    account: f.platform === 'instagram' ? (f.account || null) : null,
     media: f.media.split('\n').map(s => s.trim()).filter(Boolean),
     scheduled_at: fromInput(f.when)
   })
@@ -275,7 +278,7 @@ function Editor({ ctx, post, rest, onClose, onChanged }) {
   }
 
   const st = STATUS[post.status]
-  const editable = !['published', 'cancelled'].includes(post.status)
+  const editable = !['published', 'cancelled', 'publishing'].includes(post.status)
 
   return jsxs('aside', { className: 'flex shrink-0 flex-col gap-3 overflow-auto border-l border-(--ui-stroke-secondary) p-4', style: { width: '26rem' }, children: [
     jsxs('div', { className: 'flex items-center justify-between gap-2', children: [
@@ -301,6 +304,11 @@ function Editor({ ctx, post, rest, onClose, onChanged }) {
       jsxs('div', { children: [jsx(Label, { children: 'Posts at' }),
         jsx(Input, { type: 'datetime-local', value: f.when, disabled: !editable, onChange: e => set('when')(e.target.value) })] })
     ] }),
+    f.platform === 'instagram' && jsxs('div', { children: [jsx(Label, { children: 'Instagram account (required)' }),
+      jsxs('select', { className: SELECT_CLS, value: f.account, disabled: !editable, onChange: e => set('account')(e.target.value), children: [
+        jsx('option', { value: '', children: 'Choose an account…' }, ''),
+        ...Object.entries(ACCOUNTS).map(([k, v]) => jsx('option', { value: k, children: v }, k))
+      ] })] }),
 
     jsxs('div', { children: [
       jsxs('div', { className: 'flex items-center justify-between', children: [jsx(Label, { children: 'Caption' }),
@@ -323,7 +331,7 @@ function Editor({ ctx, post, rest, onClose, onChanged }) {
 
     post.status === 'pending_approval' && jsxs('div', { className: 'space-y-2 rounded border border-(--ui-accent) p-3', children: [
       jsx('div', { className: 'text-sm font-medium', children: 'Waiting for your approval' }),
-      jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: `Approving locks exactly this text${post.media.length ? ' and media' : ''} for ${fmt(post.scheduled_at)}.` }),
+      jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: `Approving locks exactly this text${post.media.length ? ' and media' : ''} for ${fmt(post.scheduled_at)}${post.platform === 'instagram' ? ` on ${post.account ? ACCOUNTS[post.account] : 'NO ACCOUNT (it will not publish)'}` : ''}.` }),
       dirty
         ? jsx('div', { className: 'text-xs', children: 'Save your edits first; approval applies to the saved version.' })
         : !rejecting
@@ -344,6 +352,7 @@ function Editor({ ctx, post, rest, onClose, onChanged }) {
       jsx('div', { className: 'text-sm', children: `Approved ${fmt(post.approved_at)}. Posts ${fmt(post.scheduled_at)}.` }),
       jsx(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => call(`/posts/${post.id}/unapprove`, 'POST', undefined, 'Approval revoked'), children: 'Revoke approval' })
     ] }),
+    post.status === 'publishing' && jsx('div', { className: 'rounded border border-(--ui-accent) p-2 text-xs', children: 'Publishing now. If this sticks, a run was interrupted: check Instagram before doing anything, then mark it published or cancel it.' }),
     post.status === 'published' && post.external_url && jsx(Button, { type: 'button', variant: 'outline', onClick: () => window.open(post.external_url), children: 'Open live post' }),
 
     post.events?.length > 0 && jsxs('div', { children: [jsx(Label, { children: 'History' }),
