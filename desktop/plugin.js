@@ -9,7 +9,7 @@ import { useState, useMemo, useEffect } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'content-pipeline'
-const VERSION = 'v0.3.1'
+const VERSION = 'v0.4'
 const PATH = '/content'
 const DAY = 86400000
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
@@ -79,10 +79,23 @@ function Thumb({ ctx, src, size, fit = 'cover' }) {
     : label })
 }
 
-// Looks like the post will on the platform.
+// Looks like the post will on the platform; multiple media act as a carousel.
 function PostPreview({ ctx, platform, caption, media }) {
   const plat = PLATFORM[platform]
-  const first = media[0]
+  const [idx, setIdx] = useState(0)
+  const n = media.length
+  const cur = Math.min(idx, Math.max(0, n - 1))
+  const go = d => setIdx((cur + d + n) % n)
+  const arrow = (side, d, glyph) => jsx('button', {
+    type: 'button', title: d < 0 ? 'Previous' : 'Next', onClick: () => go(d),
+    style: { position: 'absolute', top: '50%', [side]: 6, transform: 'translateY(-50%)', width: 26, height: 26, borderRadius: '50%',
+      border: 'none', cursor: 'pointer', background: 'rgba(0,0,0,0.55)', color: 'white', fontSize: 16, lineHeight: '26px', padding: 0 },
+    children: glyph
+  })
+  const text = platform === 'linkedin'
+    ? (caption.length > 280 ? caption.slice(0, 280) + '… see more' : (caption || '(empty caption)'))
+    : (caption.length > 125 ? caption.slice(0, 125) + '… more' : (caption || '(empty caption)'))
+  const textEl = jsx('div', { style: { padding: platform === 'linkedin' ? '0 10px 8px' : '8px 10px', fontSize: 13, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }, children: text })
   return jsxs('div', { style: { border: '1px solid var(--ui-stroke-secondary)', borderRadius: 8, overflow: 'hidden' }, children: [
     jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px' }, children: [
       jsx('div', { style: { width: 28, height: 28, borderRadius: '50%', background: plat.color, flex: 'none' } }),
@@ -91,14 +104,23 @@ function PostPreview({ ctx, platform, caption, media }) {
         jsx('div', { style: { color: 'var(--ui-text-tertiary)' }, children: plat.label })
       ] })
     ] }),
-    platform === 'linkedin' && jsx('div', { style: { padding: '0 10px 8px', fontSize: 13, whiteSpace: 'pre-wrap', wordBreak: 'break-word' },
-      children: caption.length > 280 ? caption.slice(0, 280) + '… see more' : (caption || '(empty caption)') }),
-    first && jsx('div', { style: { display: 'flex', justifyContent: 'center', background: 'var(--chrome-action-hover)' },
-      children: jsx(BigMedia, { ctx, src: first }) }),
-    media.length > 1 && jsx('div', { style: { display: 'flex', gap: 6, padding: 8, flexWrap: 'wrap' },
-      children: media.slice(1).map((m, i) => jsx(Thumb, { ctx, src: m, size: 56 }, i)) }),
-    platform === 'instagram' && jsx('div', { style: { padding: '8px 10px', fontSize: 13, whiteSpace: 'pre-wrap', wordBreak: 'break-word' },
-      children: caption.length > 125 ? caption.slice(0, 125) + '… more' : (caption || '(empty caption)') })
+    platform === 'linkedin' && textEl,
+    n > 0 && jsxs('div', { style: { position: 'relative', display: 'flex', justifyContent: 'center', background: 'var(--chrome-action-hover)' }, children: [
+      jsx(BigMedia, { ctx, src: media[cur] }, media[cur]),
+      n > 1 && arrow('left', -1, '‹'),
+      n > 1 && arrow('right', 1, '›'),
+      n > 1 && jsx('div', { style: { position: 'absolute', top: 8, right: 8, padding: '1px 8px', borderRadius: 10, fontSize: 11, background: 'rgba(0,0,0,0.55)', color: 'white' }, children: `${cur + 1}/${n}` })
+    ] }),
+    n > 1 && jsx('div', { style: { display: 'flex', justifyContent: 'center', gap: 5, padding: '8px 0 2px' },
+      children: media.map((m, i) => jsx('button', { type: 'button', title: `Slide ${i + 1}`, onClick: () => setIdx(i),
+        style: { width: 6, height: 6, borderRadius: '50%', border: 'none', padding: 0, cursor: 'pointer',
+          background: i === cur ? plat.color : 'var(--ui-text-quaternary)' } }, i)) }),
+    n > 1 && jsx('div', { style: { display: 'flex', gap: 6, padding: 8, overflowX: 'auto' },
+      children: media.map((m, i) => jsx('button', { type: 'button', title: `Slide ${i + 1}`, onClick: () => setIdx(i),
+        style: { padding: 0, border: i === cur ? `2px solid ${plat.color}` : '2px solid transparent', borderRadius: 6, cursor: 'pointer',
+          background: 'none', opacity: i === cur ? 1 : 0.6, flex: 'none' },
+        children: jsx(Thumb, { ctx, src: m, size: 52 }) }, i)) }),
+    platform === 'instagram' && textEl
   ] })
 }
 
