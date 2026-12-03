@@ -3,7 +3,9 @@
 Approval routes (approve / reject / unapprove) live ONLY here; the agent tools have no equivalent.
 """
 
+import base64
 import importlib.util
+import mimetypes
 import sys
 from pathlib import Path
 from typing import Optional
@@ -123,3 +125,31 @@ def cancel(post_id: str):
 def delete(post_id: str):
     _run(_s().delete, post_id)
     return {"ok": True}
+
+
+IMG_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+VID_EXT = {".mp4", ".mov", ".webm", ".m4v"}
+MAX_BYTES = 8 * 1024 * 1024
+
+
+@router.get("/media")
+def media(path: str):
+    """Preview a local media file as a data URL (the app may run on another machine than the files).
+
+    Only image/video files under the user's home directory are served.
+    """
+    p = Path(path).expanduser()
+    try:
+        p = p.resolve(strict=True)
+        p.relative_to(Path.home().resolve())
+    except (OSError, ValueError):
+        raise HTTPException(404, "file not found")
+    ext = p.suffix.lower()
+    if ext in VID_EXT:
+        return {"kind": "video", "name": p.name}
+    if ext not in IMG_EXT:
+        raise HTTPException(415, "not an image or video")
+    if p.stat().st_size > MAX_BYTES:
+        return {"kind": "image", "name": p.name, "too_large": True}
+    mime = mimetypes.guess_type(p.name)[0] or "image/png"
+    return {"kind": "image", "name": p.name, "data_url": f"data:{mime};base64," + base64.b64encode(p.read_bytes()).decode()}

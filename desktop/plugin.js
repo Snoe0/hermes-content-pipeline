@@ -9,6 +9,7 @@ import { useState, useMemo, useEffect } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'content-pipeline'
+const VERSION = 'v0.2'
 const PATH = '/content'
 const DAY = 86400000
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
@@ -49,8 +50,68 @@ function monthRange(anchor) {
   return { start: s, days: Math.ceil(((last - s) / DAY + 1) / 7) * 7 }
 }
 
+
+// ---------- media previews ----------
+const isUrl = s => /^https?:\/\//i.test(s)
+const isVideoName = s => /\.(mp4|mov|webm|m4v)(\?|$)/i.test(s)
+
+function useMedia(ctx, src) {
+  const connection = useValue(host.state.connectionId) || 'local'
+  return useQuery({
+    queryKey: [ID, connection, 'media', src], enabled: !isUrl(src), staleTime: Infinity, retry: false,
+    queryFn: () => ctx.rest(`/media?path=${encodeURIComponent(src)}`)
+  })
+}
+
+function Thumb({ ctx, src, size, fit = 'cover' }) {
+  const q = useMedia(ctx, src)
+  const box = { width: size, height: size, flex: 'none', borderRadius: 4, overflow: 'hidden', background: 'var(--chrome-action-hover)',
+    display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 10, color: 'var(--ui-text-tertiary)' }
+  let url = null, label = null
+  if (isUrl(src)) { if (isVideoName(src)) label = '▶'; else url = src }
+  else if (q.isPending) label = '…'
+  else if (q.isError) label = '?'
+  else if (q.data?.kind === 'video') label = '▶'
+  else if (q.data?.data_url) url = q.data.data_url
+  else label = 'big'
+  return jsx('div', { style: box, title: src, children: url
+    ? jsx('img', { src: url, alt: '', style: { width: '100%', height: '100%', objectFit: fit } })
+    : label })
+}
+
+// Looks like the post will on the platform.
+function PostPreview({ ctx, platform, caption, media }) {
+  const plat = PLATFORM[platform]
+  const first = media[0]
+  return jsxs('div', { style: { border: '1px solid var(--ui-stroke-secondary)', borderRadius: 8, overflow: 'hidden' }, children: [
+    jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px' }, children: [
+      jsx('div', { style: { width: 28, height: 28, borderRadius: '50%', background: plat.color, flex: 'none' } }),
+      jsxs('div', { style: { fontSize: 12, lineHeight: 1.2 }, children: [
+        jsx('div', { style: { fontWeight: 600 }, children: 'Muntin Studio' }),
+        jsx('div', { style: { color: 'var(--ui-text-tertiary)' }, children: plat.label })
+      ] })
+    ] }),
+    platform === 'linkedin' && jsx('div', { style: { padding: '0 10px 8px', fontSize: 13, whiteSpace: 'pre-wrap', wordBreak: 'break-word' },
+      children: caption.length > 280 ? caption.slice(0, 280) + '… see more' : (caption || '(empty caption)') }),
+    first && jsx('div', { style: { display: 'flex', justifyContent: 'center', background: 'var(--chrome-action-hover)' },
+      children: jsx(BigMedia, { ctx, src: first }) }),
+    media.length > 1 && jsx('div', { style: { display: 'flex', gap: 6, padding: 8, flexWrap: 'wrap' },
+      children: media.slice(1).map((m, i) => jsx(Thumb, { ctx, src: m, size: 56 }, i)) }),
+    platform === 'instagram' && jsx('div', { style: { padding: '8px 10px', fontSize: 13, whiteSpace: 'pre-wrap', wordBreak: 'break-word' },
+      children: caption.length > 125 ? caption.slice(0, 125) + '… more' : (caption || '(empty caption)') })
+  ] })
+}
+
+function BigMedia({ ctx, src }) {
+  const q = useMedia(ctx, src)
+  const url = isUrl(src) ? (isVideoName(src) ? null : src) : q.data?.data_url
+  if (url) return jsx('img', { src: url, alt: '', style: { maxWidth: '100%', maxHeight: 320, objectFit: 'contain' } })
+  const note = q.isPending && !isUrl(src) ? 'Loading preview…' : (isVideoName(src) || q.data?.kind === 'video') ? `▶ video: ${src.split('/').pop()}` : q.data?.too_large ? 'Image too large to preview' : "Can't preview this file"
+  return jsx('div', { style: { padding: 24, fontSize: 12, color: 'var(--ui-text-tertiary)' }, children: note })
+}
+
 // ---------- calendar ----------
-function PostChip({ post, selected, onSelect }) {
+function PostChip({ ctx, post, selected, onSelect }) {
   const plat = PLATFORM[post.platform] || PLATFORM.linkedin
   const st = STATUS[post.status] || STATUS.draft
   const dim = post.status === 'cancelled' || post.status === 'published'
@@ -67,6 +128,7 @@ function PostChip({ post, selected, onSelect }) {
     ),
     style: { background: profileColorSoft(plat.color, 20), borderLeftColor: plat.color },
     children: [
+      post.media?.[0] && jsx(Thumb, { ctx, src: post.media[0], size: 18 }),
       jsx('span', { className: 'shrink-0 font-semibold', children: plat.short }),
       jsx('span', { className: 'shrink-0 tabular-nums text-(--ui-text-tertiary)', children: post.scheduled_at ? hhmm(new Date(post.scheduled_at)) : '' }),
       jsx('span', { className: 'shrink-0', children: st.glyph }),
@@ -75,7 +137,7 @@ function PostChip({ post, selected, onSelect }) {
   })
 }
 
-function DayCell({ date, inMonth, posts, selectedId, onSelect, onAdd }) {
+function DayCell({ ctx, date, inMonth, posts, selectedId, onSelect, onAdd }) {
   const today = dayKey(date) === dayKey(new Date())
   return jsxs('div', {
     className: cn('group flex min-h-0 flex-col gap-0.5 border-b border-r border-(--ui-stroke-secondary) p-1', !inMonth && 'opacity-55'),
@@ -91,20 +153,20 @@ function DayCell({ date, inMonth, posts, selectedId, onSelect, onAdd }) {
           children: '+'
         })
       ] }),
-      ...posts.map(p => jsx(PostChip, { post: p, selected: selectedId === p.id, onSelect }, p.id))
+      ...posts.map(p => jsx(PostChip, { ctx, post: p, selected: selectedId === p.id, onSelect }, p.id))
     ]
   })
 }
 
-function Grid({ range, anchor, byDay, selectedId, onSelect, onAdd }) {
+function Grid({ ctx, range, anchor, byDay, selectedId, onSelect, onAdd }) {
   const cells = []
   for (let i = 0; i < range.days; i++) {
     const d = addDays(range.start, i)
     cells.push(jsx(DayCell, {
-      date: d, inMonth: d.getMonth() === anchor.getMonth(), posts: byDay.get(dayKey(d)) || [], selectedId, onSelect, onAdd
+      ctx, date: d, inMonth: d.getMonth() === anchor.getMonth(), posts: byDay.get(dayKey(d)) || [], selectedId, onSelect, onAdd
     }, i))
   }
-  return jsxs('div', { className: 'flex h-full min-h-0 flex-col', children: [
+  return jsxs('div', { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }, children: [
     jsx('div', { className: 'border-b border-(--ui-stroke-secondary) text-[0.6875rem] text-(--ui-text-tertiary)', style: { display:'grid',gridTemplateColumns:'repeat(7, minmax(0, 1fr))' },
       children: WEEKDAYS.map(w => jsx('div', { className: 'px-2 py-1', children: w }, w)) }),
     jsx('div', {
@@ -122,7 +184,7 @@ function Label({ children }) {
 
 const SELECT_CLS = 'h-8 w-full rounded-md border border-(--ui-stroke-secondary) bg-transparent px-2 text-sm'
 
-function Editor({ post, rest, onClose, onChanged }) {
+function Editor({ ctx, post, rest, onClose, onChanged }) {
   const [f, setF] = useState(() => ({
     platform: post.platform, caption: post.caption, media: post.media.join('\n'),
     when: toInput(post.scheduled_at), notes: post.notes
@@ -222,8 +284,9 @@ function Editor({ post, rest, onClose, onChanged }) {
         jsx('span', { className: cn('mb-1 text-[0.6875rem] tabular-nums', over ? 'font-semibold text-(--ui-accent)' : 'text-(--ui-text-quaternary)'), children: `${f.caption.length}/${plat.limit}` })] }),
       jsx(Textarea, { rows: 12, value: f.caption, disabled: !editable, onChange: e => set('caption')(e.target.value) })
     ] }),
+    jsxs('div', { children: [jsx(Label, { children: 'Preview' }), jsx(PostPreview, { ctx, platform: f.platform, caption: f.caption, media: f.media.split('\n').map(s => s.trim()).filter(Boolean) })] }),
     jsxs('div', { children: [jsx(Label, { children: f.platform === 'instagram' ? 'Media (required; one path/URL per line)' : 'Media (optional; one path/URL per line)' }),
-      jsx(Textarea, { rows: 3, value: f.media, disabled: !editable, onChange: e => set('media')(e.target.value) })] }),
+      jsx(Textarea, { rows: 2, value: f.media, disabled: !editable, onChange: e => set('media')(e.target.value) })] }),
     jsxs('div', { children: [jsx(Label, { children: 'Internal notes (never posted)' }),
       jsx(Textarea, { rows: 2, value: f.notes, disabled: !editable, onChange: e => set('notes')(e.target.value) })] }),
 
@@ -330,13 +393,14 @@ function Page({ ctx }) {
     title: 'Content Pipeline backend unavailable',
     description: 'Enable the plugin on the connected server: hermes plugins enable content-pipeline, then restart the gateway.',
     children: jsx(Button, { type: 'button', variant: 'outline', onClick: () => list.refetch(), children: 'Retry' }) }) })
-  else body = jsx(Grid, { range, anchor, byDay, selectedId: selected, onSelect: setSelected, onAdd: add })
+  else body = jsx(Grid, { ctx, range, anchor, byDay, selectedId: selected, onSelect: setSelected, onAdd: add })
 
   const shift = n => setAnchor(a => new Date(a.getFullYear(), a.getMonth() + n, 1))
 
-  return jsxs('div', { className: 'flex h-full min-h-0 flex-col', children: [
-    jsxs('div', { className: 'flex flex-wrap items-center gap-2 border-b border-(--ui-stroke-secondary) px-4 py-2', children: [
+  return jsxs('div', { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }, children: [
+    jsxs('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }, className: 'border-b border-(--ui-stroke-secondary) px-4 py-2', children: [
       jsx('div', { className: 'mr-2 text-base font-semibold', children: 'Content Pipeline' }),
+      jsx('span', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: VERSION }),
       jsx(Button, { type: 'button', variant: 'outline', size: 'sm', onClick: () => shift(-1), children: '‹' }),
       jsx(Button, { type: 'button', variant: 'outline', size: 'sm', onClick: () => setAnchor(startOfDay(new Date())), children: 'Today' }),
       jsx(Button, { type: 'button', variant: 'outline', size: 'sm', onClick: () => shift(1), children: '›' }),
@@ -348,15 +412,15 @@ function Page({ ctx }) {
         jsx(Button, { key: 'n', type: 'button', size: 'sm', onClick: () => add(new Date(Date.now() + DAY)), children: '+ New post' })
       ] })
     ] }),
-    jsxs('div', { className: 'flex min-h-0 flex-1', children: [
-      jsxs('div', { className: 'flex min-h-0 min-w-0 flex-1 flex-col', children: [
-        unscheduled.length > 0 && jsxs('div', { className: 'flex flex-wrap items-center gap-1.5 border-b border-(--ui-stroke-secondary) px-4 py-1.5', children: [
+    jsxs('div', { style: { display: 'flex', flex: 1, minHeight: 0 }, children: [
+      jsxs('div', { style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 }, children: [
+        unscheduled.length > 0 && jsxs('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }, className: 'border-b border-(--ui-stroke-secondary) px-4 py-1.5', children: [
           jsx('span', { className: 'text-[0.6875rem] uppercase tracking-wide text-(--ui-text-quaternary)', children: 'Unscheduled' }),
-          ...unscheduled.map(p => jsx('div', { className: 'w-56', children: jsx(PostChip, { post: p, selected: selected === p.id, onSelect: setSelected }) }, p.id))
+          ...unscheduled.map(p => jsx('div', { style: { width: '14rem' }, children: jsx(PostChip, { ctx, post: p, selected: selected === p.id, onSelect: setSelected }) }, p.id))
         ] }),
-        jsx('div', { className: 'min-h-0 flex-1', children: body })
+        jsx('div', { style: { flex: 1, minHeight: 0 }, children: body })
       ] }),
-      selected && detail.data?.post && jsx(Editor, { key: selected, post: detail.data.post, rest: ctx.rest, onClose: () => setSelected(null), onChanged: refresh }),
+      selected && detail.data?.post && jsx(Editor, { key: selected, ctx, post: detail.data.post, rest: ctx.rest, onClose: () => setSelected(null), onChanged: refresh }),
       selected && detail.isError && jsx('aside', { className: 'w-80 border-l border-(--ui-stroke-secondary) p-4 text-sm', children: 'Post not found.' })
     ] })
   ] })
