@@ -9,7 +9,7 @@ import { useState, useMemo, useEffect } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'content-pipeline'
-const VERSION = 'v0.2'
+const VERSION = 'v0.3'
 const PATH = '/content'
 const DAY = 86400000
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
@@ -55,16 +55,16 @@ function monthRange(anchor) {
 const isUrl = s => /^https?:\/\//i.test(s)
 const isVideoName = s => /\.(mp4|mov|webm|m4v)(\?|$)/i.test(s)
 
-function useMedia(ctx, src) {
+function useMedia(ctx, src, w = 640) {
   const connection = useValue(host.state.connectionId) || 'local'
   return useQuery({
-    queryKey: [ID, connection, 'media', src], enabled: !isUrl(src), staleTime: Infinity, retry: false,
-    queryFn: () => ctx.rest(`/media?path=${encodeURIComponent(src)}`)
+    queryKey: [ID, connection, 'media', src, w], enabled: !isUrl(src), staleTime: Infinity, retry: false,
+    queryFn: () => ctx.rest(`/media?w=${w}&path=${encodeURIComponent(src)}`)
   })
 }
 
 function Thumb({ ctx, src, size, fit = 'cover' }) {
-  const q = useMedia(ctx, src)
+  const q = useMedia(ctx, src, 96)
   const box = { width: size, height: size, flex: 'none', borderRadius: 4, overflow: 'hidden', background: 'var(--chrome-action-hover)',
     display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 10, color: 'var(--ui-text-tertiary)' }
   let url = null, label = null
@@ -106,6 +106,7 @@ function BigMedia({ ctx, src }) {
   const q = useMedia(ctx, src)
   const url = isUrl(src) ? (isVideoName(src) ? null : src) : q.data?.data_url
   if (url) return jsx('img', { src: url, alt: '', style: { maxWidth: '100%', maxHeight: 320, objectFit: 'contain' } })
+  if (q.isError && !isUrl(src)) return jsx('div', { style: { padding: 24, fontSize: 12, color: 'var(--ui-text-tertiary)' }, children: `Preview failed: ${String(q.error?.message || q.error).slice(0, 120)}` })
   const note = q.isPending && !isUrl(src) ? 'Loading preview…' : (isVideoName(src) || q.data?.kind === 'video') ? `▶ video: ${src.split('/').pop()}` : q.data?.too_large ? 'Image too large to preview' : "Can't preview this file"
   return jsx('div', { style: { padding: 24, fontSize: 12, color: 'var(--ui-text-tertiary)' }, children: note })
 }

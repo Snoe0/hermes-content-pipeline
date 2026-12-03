@@ -133,8 +133,8 @@ MAX_BYTES = 8 * 1024 * 1024
 
 
 @router.get("/media")
-def media(path: str):
-    """Preview a local media file as a data URL (the app may run on another machine than the files).
+def media(path: str, w: int = 640):
+    """Preview a local media file as a (downscaled) data URL; the app may run on another machine.
 
     Only image/video files under the user's home directory are served.
     """
@@ -149,7 +149,26 @@ def media(path: str):
         return {"kind": "video", "name": p.name}
     if ext not in IMG_EXT:
         raise HTTPException(415, "not an image or video")
-    if p.stat().st_size > MAX_BYTES:
-        return {"kind": "image", "name": p.name, "too_large": True}
-    mime = mimetypes.guess_type(p.name)[0] or "image/png"
-    return {"kind": "image", "name": p.name, "data_url": f"data:{mime};base64," + base64.b64encode(p.read_bytes()).decode()}
+    w = max(32, min(w, 1600))
+    try:
+        from PIL import Image
+        import io
+
+        with Image.open(p) as im:
+            im.thumbnail((w, w))
+            buf = io.BytesIO()
+            if im.mode in ("RGBA", "LA", "P"):
+                im.convert("RGBA").save(buf, "PNG", optimize=True)
+                mime = "image/png"
+            else:
+                im.convert("RGB").save(buf, "JPEG", quality=82)
+                mime = "image/jpeg"
+        data = buf.getvalue()
+    except ImportError:
+        if p.stat().st_size > 3 * 1024 * 1024:
+            return {"kind": "image", "name": p.name, "too_large": True}
+        data = p.read_bytes()
+        mime = mimetypes.guess_type(p.name)[0] or "image/png"
+    except Exception as e:  # unreadable/corrupt image
+        raise HTTPException(422, f"cannot read image: {e}")
+    return {"kind": "image", "name": p.name, "data_url": f"data:{mime};base64," + base64.b64encode(data).decode()}
