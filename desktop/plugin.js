@@ -105,11 +105,11 @@ function Grid({ range, anchor, byDay, selectedId, onSelect, onAdd }) {
     }, i))
   }
   return jsxs('div', { className: 'flex h-full min-h-0 flex-col', children: [
-    jsx('div', { className: 'grid grid-cols-7 border-b border-(--ui-stroke-secondary) text-[0.6875rem] text-(--ui-text-tertiary)',
+    jsx('div', { className: 'border-b border-(--ui-stroke-secondary) text-[0.6875rem] text-(--ui-text-tertiary)', style: { display:'grid',gridTemplateColumns:'repeat(7, minmax(0, 1fr))' },
       children: WEEKDAYS.map(w => jsx('div', { className: 'px-2 py-1', children: w }, w)) }),
     jsx('div', {
-      className: 'grid min-h-0 flex-1 grid-cols-7 overflow-auto border-l border-t border-(--ui-stroke-secondary)',
-      style: { gridTemplateRows: `repeat(${range.days / 7}, minmax(7rem, 1fr))` },
+      className: 'min-h-0 flex-1 overflow-auto border-l border-t border-(--ui-stroke-secondary)',
+      style: { display:'grid',gridTemplateColumns:'repeat(7, minmax(0, 1fr))', gridTemplateRows: `repeat(${range.days / 7}, minmax(7rem, 1fr))` },
       children: cells
     })
   ] })
@@ -192,7 +192,7 @@ function Editor({ post, rest, onClose, onChanged }) {
   const st = STATUS[post.status]
   const editable = !['published', 'cancelled'].includes(post.status)
 
-  return jsxs('aside', { className: 'flex w-[26rem] shrink-0 flex-col gap-3 overflow-auto border-l border-(--ui-stroke-secondary) p-4', children: [
+  return jsxs('aside', { className: 'flex shrink-0 flex-col gap-3 overflow-auto border-l border-(--ui-stroke-secondary) p-4', style: { width: '26rem' }, children: [
     jsxs('div', { className: 'flex items-center justify-between gap-2', children: [
       jsxs('div', { className: 'flex items-center gap-2', children: [
         jsx(Badge, { children: `${st.glyph} ${st.label}` }),
@@ -209,7 +209,7 @@ function Editor({ post, rest, onClose, onChanged }) {
     post.status === 'rejected' && post.rejected_reason && jsx('div', { className: 'rounded border border-(--ui-stroke-secondary) p-2 text-xs', children: `Rejected: ${post.rejected_reason}` }),
     post.status === 'failed' && post.error && jsx('div', { className: 'rounded border border-(--ui-stroke-secondary) p-2 text-xs', children: `Publish failed: ${post.error}` }),
 
-    jsxs('div', { className: 'grid grid-cols-2 gap-2', children: [
+    jsxs('div', { className: 'gap-2', style: { display: 'grid', gridTemplateColumns: '1fr 1fr' }, children: [
       jsxs('div', { children: [jsx(Label, { children: 'Platform' }),
         jsx('select', { className: SELECT_CLS, value: f.platform, disabled: !editable, onChange: e => set('platform')(e.target.value),
           children: Object.entries(PLATFORM).map(([k, v]) => jsx('option', { value: k, children: v.label }, k)) })] }),
