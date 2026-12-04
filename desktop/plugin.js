@@ -9,7 +9,7 @@ import { useState, useMemo, useEffect } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'content-pipeline'
-const VERSION = 'v0.4'
+const VERSION = 'v0.6'
 const PATH = '/content'
 const DAY = 86400000
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
@@ -18,10 +18,15 @@ const PLATFORM = {
   instagram: { label: 'Instagram', short: 'IG', color: 'hsl(330 70% 60%)', limit: 2200 },
   linkedin: { label: 'LinkedIn', short: 'in', color: 'hsl(210 75% 58%)', limit: 3000 }
 }
+const ACCOUNTS = { personal: 'Personal · yurikorolevonline', business: 'Business · muntin.studio' }
+const TRIALS = { '': 'Normal reel (followers + non-followers)', manual: 'Trial, graduate by hand', auto: 'Trial, auto-graduate if it performs' }
+const VARIANTS = ['hookA', 'hookB', 'hookC', 'winner-feed', 'zoom-speed-trial', 'rerun-feed']
+const VARIANT_COLOR = { hookA: 'hsl(200 75% 55%)', hookB: 'hsl(30 85% 55%)', hookC: 'hsl(140 55% 45%)' }
 const STATUS = {
   draft: { label: 'Draft', glyph: '○' },
   pending_approval: { label: 'Needs approval', glyph: '◐' },
   approved: { label: 'Approved', glyph: '●' },
+  publishing: { label: 'Publishing', glyph: '↻' },
   rejected: { label: 'Rejected', glyph: '✕' },
   published: { label: 'Published', glyph: '✓' },
   failed: { label: 'Failed', glyph: '!' },
@@ -210,7 +215,8 @@ const SELECT_CLS = 'h-8 w-full rounded-md border border-(--ui-stroke-secondary) 
 function Editor({ ctx, post, rest, onClose, onChanged }) {
   const [f, setF] = useState(() => ({
     platform: post.platform, caption: post.caption, media: post.media.join('\n'),
-    when: toInput(post.scheduled_at), notes: post.notes
+    when: toInput(post.scheduled_at), notes: post.notes, account: post.account || '',
+    trial: post.trial || '', variant: post.variant || '', reel_id: post.reel_id || ''
   }))
   const [base, setBase] = useState(post.updated_at)
   const [busy, setBusy] = useState(false)
@@ -218,7 +224,7 @@ function Editor({ ctx, post, rest, onClose, onChanged }) {
   const [reason, setReason] = useState('')
   const [del, setDel] = useState(false)
 
-  const server = { platform: post.platform, caption: post.caption, media: post.media.join('\n'), when: toInput(post.scheduled_at), notes: post.notes }
+  const server = { platform: post.platform, caption: post.caption, media: post.media.join('\n'), when: toInput(post.scheduled_at), notes: post.notes, account: post.account || '', trial: post.trial || '', variant: post.variant || '', reel_id: post.reel_id || '' }
   const dirty = JSON.stringify(f) !== JSON.stringify({ ...server })
   const stale = post.updated_at !== base
 
@@ -229,7 +235,7 @@ function Editor({ ctx, post, rest, onClose, onChanged }) {
   const set = k => v => setF(prev => ({ ...prev, [k]: v }))
   const plat = PLATFORM[f.platform]
   const over = f.caption.length > plat.limit
-  const contentChanged = f.platform !== server.platform || f.caption !== server.caption || f.media !== server.media || f.when !== server.when
+  const contentChanged = f.platform !== server.platform || f.caption !== server.caption || f.media !== server.media || f.when !== server.when || f.account !== server.account || f.trial !== server.trial
   const locksApproval = contentChanged && (post.status === 'approved' || post.status === 'pending_approval')
 
   const call = async (path, method = 'POST', body, ok) => {
@@ -246,11 +252,15 @@ function Editor({ ctx, post, rest, onClose, onChanged }) {
   }
   const payload = () => ({
     platform: f.platform, caption: f.caption, notes: f.notes,
+    account: f.platform === 'instagram' ? (f.account || null) : null,
+    trial: f.platform === 'instagram' ? (f.trial || 'off') : 'off',
+    variant: f.variant || null, reel_id: f.reel_id.trim() || null,
     media: f.media.split('\n').map(s => s.trim()).filter(Boolean),
     scheduled_at: fromInput(f.when)
   })
   const save = async () => {
-    const res = await call(`/posts/${post.id}`, 'PATCH', payload(), locksApproval ? 'Saved — approval was reset' : 'Saved')
+    const body = post.status === 'published' ? { variant: f.variant || null, reel_id: f.reel_id.trim() || null } : payload()
+    const res = await call(`/posts/${post.id}`, 'PATCH', body, locksApproval ? 'Saved — approval was reset' : 'Saved')
     if (res) { setBase(res.post.updated_at) }
     return res
   }
@@ -275,7 +285,7 @@ function Editor({ ctx, post, rest, onClose, onChanged }) {
   }
 
   const st = STATUS[post.status]
-  const editable = !['published', 'cancelled'].includes(post.status)
+  const editable = !['published', 'cancelled', 'publishing'].includes(post.status)
 
   return jsxs('aside', { className: 'flex shrink-0 flex-col gap-3 overflow-auto border-l border-(--ui-stroke-secondary) p-4', style: { width: '26rem' }, children: [
     jsxs('div', { className: 'flex items-center justify-between gap-2', children: [
@@ -301,6 +311,21 @@ function Editor({ ctx, post, rest, onClose, onChanged }) {
       jsxs('div', { children: [jsx(Label, { children: 'Posts at' }),
         jsx(Input, { type: 'datetime-local', value: f.when, disabled: !editable, onChange: e => set('when')(e.target.value) })] })
     ] }),
+    f.platform === 'instagram' && jsxs('div', { children: [jsx(Label, { children: 'Instagram account (required)' }),
+      jsxs('select', { className: SELECT_CLS, value: f.account, disabled: !editable, onChange: e => set('account')(e.target.value), children: [
+        jsx('option', { value: '', children: 'Choose an account…' }, ''),
+        ...Object.entries(ACCOUNTS).map(([k, v]) => jsx('option', { value: k, children: v }, k))
+      ] })] }),
+    f.platform === 'instagram' && jsxs('div', { children: [jsx(Label, { children: 'Reel audience' }),
+      jsx('select', { className: SELECT_CLS, value: f.trial, disabled: !editable, onChange: e => set('trial')(e.target.value),
+        children: Object.entries(TRIALS).map(([k, v]) => jsx('option', { value: k, children: v }, k)) })] }),
+    f.platform === 'instagram' && jsxs('div', { className: 'gap-2', style: { display: 'grid', gridTemplateColumns: '1fr 1fr' }, children: [
+      jsxs('div', { children: [jsx(Label, { children: 'Variant' }),
+        jsxs('select', { className: SELECT_CLS, value: f.variant, disabled: post.status === 'cancelled', onChange: e => set('variant')(e.target.value), children: [
+          jsx('option', { value: '', children: '—' }, ''), ...VARIANTS.map(v => jsx('option', { value: v, children: v }, v))] })] }),
+      jsxs('div', { children: [jsx(Label, { children: 'Reel id (groups variants)' }),
+        jsx(Input, { value: f.reel_id, disabled: post.status === 'cancelled', placeholder: 'e.g. 2026-12-portals', onChange: e => set('reel_id')(e.target.value) })] })
+    ] }),
 
     jsxs('div', { children: [
       jsxs('div', { className: 'flex items-center justify-between', children: [jsx(Label, { children: 'Caption' }),
@@ -316,14 +341,14 @@ function Editor({ ctx, post, rest, onClose, onChanged }) {
     locksApproval && jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: 'Saving these changes resets approval; you will need to approve again.' }),
 
     jsxs('div', { className: 'flex flex-wrap gap-2', children: [
-      editable && jsx(Button, { type: 'button', variant: 'outline', disabled: busy || !dirty || over, onClick: save, children: 'Save' }),
+      (editable || post.status === 'published') && jsx(Button, { type: 'button', variant: 'outline', disabled: busy || !dirty || over, onClick: save, children: 'Save' }),
       ['draft', 'rejected', 'failed'].includes(post.status) && jsx(Button, { type: 'button', disabled: busy || over, onClick: () => saveThen(`/posts/${post.id}/submit`), children: 'Submit for approval' }),
       jsx(Button, { type: 'button', variant: 'outline', onClick: discuss, children: 'Discuss with Hermes' })
     ] }),
 
     post.status === 'pending_approval' && jsxs('div', { className: 'space-y-2 rounded border border-(--ui-accent) p-3', children: [
       jsx('div', { className: 'text-sm font-medium', children: 'Waiting for your approval' }),
-      jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: `Approving locks exactly this text${post.media.length ? ' and media' : ''} for ${fmt(post.scheduled_at)}.` }),
+      jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: `Approving locks exactly this text${post.media.length ? ' and media' : ''} for ${fmt(post.scheduled_at)}${post.platform === 'instagram' ? ` on ${post.account ? ACCOUNTS[post.account] : 'NO ACCOUNT (it will not publish)'}${post.trial ? `, as a ${post.trial === 'auto' ? 'trial reel that auto-graduates' : 'trial reel (graduate by hand)'}` : ''}` : ''}.` }),
       dirty
         ? jsx('div', { className: 'text-xs', children: 'Save your edits first; approval applies to the saved version.' })
         : !rejecting
@@ -344,6 +369,7 @@ function Editor({ ctx, post, rest, onClose, onChanged }) {
       jsx('div', { className: 'text-sm', children: `Approved ${fmt(post.approved_at)}. Posts ${fmt(post.scheduled_at)}.` }),
       jsx(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => call(`/posts/${post.id}/unapprove`, 'POST', undefined, 'Approval revoked'), children: 'Revoke approval' })
     ] }),
+    post.status === 'publishing' && jsx('div', { className: 'rounded border border-(--ui-accent) p-2 text-xs', children: 'Publishing now. If this sticks, a run was interrupted: check Instagram before doing anything, then mark it published or cancel it.' }),
     post.status === 'published' && post.external_url && jsx(Button, { type: 'button', variant: 'outline', onClick: () => window.open(post.external_url), children: 'Open live post' }),
 
     post.events?.length > 0 && jsxs('div', { children: [jsx(Label, { children: 'History' }),
@@ -362,6 +388,92 @@ function Editor({ ctx, post, rest, onClose, onChanged }) {
   ] })
 }
 
+
+// ---------- reels: hook comparison ----------
+const secs = ms => (typeof ms === 'number' ? `${(ms / 1000).toFixed(1)}s` : '—')
+const num = n => (typeof n === 'number' ? n.toLocaleString() : '—')
+
+// Small multi-series line chart (plain SVG). series: [{ label, color, points: [{ t: Date, v: number }] }]
+function LineChart({ title, series, fmtV }) {
+  const W = 320, H = 120, P = { l: 36, r: 8, t: 8, b: 18 }
+  const pts = series.flatMap(s => s.points)
+  if (pts.length === 0) return jsxs('div', { className: 'text-xs text-(--ui-text-quaternary)', children: [title, ': no snapshots yet'] })
+  const t0 = Math.min(...pts.map(p => +p.t)), t1 = Math.max(...pts.map(p => +p.t))
+  const vmax = Math.max(1e-9, ...pts.map(p => p.v))
+  const x = t => P.l + (t1 === t0 ? (W - P.l - P.r) / 2 : ((+t - t0) / (t1 - t0)) * (W - P.l - P.r))
+  const y = v => H - P.b - (v / vmax) * (H - P.t - P.b)
+  return jsxs('div', { children: [
+    jsx('div', { className: 'mb-1 text-[0.6875rem] uppercase tracking-wide text-(--ui-text-quaternary)', children: title }),
+    jsxs('svg', { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': title, children: [
+      jsx('line', { x1: P.l, y1: H - P.b, x2: W - P.r, y2: H - P.b, stroke: 'currentColor', strokeOpacity: 0.2 }),
+      jsx('text', { x: 2, y: P.t + 8, fontSize: 9, fill: 'currentColor', opacity: 0.6, children: fmtV(vmax) }),
+      jsx('text', { x: 2, y: H - P.b, fontSize: 9, fill: 'currentColor', opacity: 0.6, children: fmtV(0) }),
+      jsx('text', { x: P.l, y: H - 4, fontSize: 9, fill: 'currentColor', opacity: 0.6, children: new Date(t0).toLocaleDateString([], { month: 'short', day: 'numeric' }) }),
+      t1 !== t0 && jsx('text', { x: W - P.r, y: H - 4, fontSize: 9, textAnchor: 'end', fill: 'currentColor', opacity: 0.6, children: new Date(t1).toLocaleDateString([], { month: 'short', day: 'numeric' }) }),
+      ...series.map(s => jsxs('g', { children: [
+        jsx('polyline', { fill: 'none', stroke: s.color, strokeWidth: 2, points: s.points.map(p => `${x(p.t)},${y(p.v)}`).join(' ') }),
+        ...s.points.map((p, i) => jsx('circle', { cx: x(p.t), cy: y(p.v), r: 2.5, fill: s.color, children: jsx('title', { children: `${s.label}: ${fmtV(p.v)} · ${new Date(p.t).toLocaleString()}` }) }, i))
+      ] }, s.label))
+    ] }),
+    jsx('div', { className: 'flex gap-3 text-[0.6875rem]', children: series.map(s => jsxs('span', { className: 'flex items-center gap-1', children: [
+      jsx('span', { style: { width: 8, height: 8, borderRadius: 4, background: s.color, display: 'inline-block' } }), s.label] }, s.label)) })
+  ] })
+}
+
+function ReelCard({ reel }) {
+  const sc = reel.score
+  const hooks = reel.variants.filter(v => VARIANT_COLOR[v.variant])
+  const seriesOf = key => hooks.map(v => ({ label: v.variant, color: VARIANT_COLOR[v.variant],
+    points: v.history.filter(h => typeof h[key] === 'number').map(h => ({ t: new Date(h.at), v: h[key] })) }))
+  const th = 'px-2 py-1 text-left text-[0.6875rem] font-normal uppercase tracking-wide text-(--ui-text-quaternary)'
+  const td = 'px-2 py-1 tabular-nums'
+  return jsxs('div', { className: 'space-y-3 rounded border border-(--ui-stroke-secondary) p-3', children: [
+    jsxs('div', { className: 'flex flex-wrap items-baseline gap-2', children: [
+      jsx('div', { className: 'text-sm font-semibold', children: reel.reel_id }),
+      jsx(Badge, { children: sc.winner ? `★ ${sc.verdict}` : sc.verdict })
+    ] }),
+    jsx('table', { className: 'w-full text-sm', children: [
+      jsx('thead', { children: jsxs('tr', { children: ['Variant', 'Views', 'Avg watch', 'Comments', 'Reach', 'Shares', 'Score', 'Status'].map(h => jsx('th', { className: th, children: h }, h)) }) }, 'h'),
+      jsx('tbody', { children: reel.variants.map(v => {
+        const m = v.latest || {}
+        const win = sc.winner && sc.winner === v.variant
+        return jsxs('tr', { className: cn('border-t border-(--ui-stroke-secondary)', win && 'font-semibold'), children: [
+          jsx('td', { className: 'px-2 py-1', children: jsxs('span', { className: 'flex items-center gap-1', children: [
+            VARIANT_COLOR[v.variant] && jsx('span', { style: { width: 8, height: 8, borderRadius: 4, background: VARIANT_COLOR[v.variant], display: 'inline-block' } }),
+            v.variant || '—', v.trial ? jsx('span', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: ' trial' }) : null, win ? ' ★' : null] }) }),
+          jsx('td', { className: td, children: num(m.views) }),
+          jsx('td', { className: td, children: secs(m.ig_reels_avg_watch_time) }),
+          jsx('td', { className: td, children: num(m.comments) }),
+          jsx('td', { className: td, children: num(m.reach) }),
+          jsx('td', { className: td, children: num(m.shares) }),
+          jsx('td', { className: td, children: v.variant in sc.scores ? sc.scores[v.variant].toFixed(2) : '—' }),
+          jsx('td', { className: 'px-2 py-1 text-xs', children: v.url ? jsx('a', { href: v.url, target: '_blank', rel: 'noopener', className: 'underline', children: v.status }) : v.status })
+        ] }, v.post_id)
+      }) }, 'b')
+    ] }),
+    jsxs('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 16 }, children: [
+      jsx(LineChart, { title: 'Views over time', series: seriesOf('views'), fmtV: v => Math.round(v).toLocaleString() }),
+      jsx(LineChart, { title: 'Avg watch time over time', series: seriesOf('avg_watch'), fmtV: v => `${(v / 1000).toFixed(1)}s` })
+    ] })
+  ] })
+}
+
+function ReelsView({ ctx }) {
+  const connection = useValue(host.state.connectionId) || 'local'
+  const q = useQuery({ queryKey: [ID, connection, 'reels'], queryFn: () => ctx.rest('/reels'), refetchInterval: 60000, retry: false })
+  if (q.isPending) return jsx(Skeleton, { className: 'm-4 h-96' })
+  if (q.isError) return jsx('div', { className: 'p-6', children: jsx(ErrorState, { title: 'Could not load reels', description: String(q.error?.message || q.error) }) })
+  const reels = q.data.reels || []
+  const w = q.data.weights || {}
+  return jsxs('div', { className: 'space-y-3 overflow-auto p-4', style: { height: '100%' }, children: [
+    jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children:
+      `Winner score: each metric divided by the best hook's, weighted views ×${w.views ?? 1}, avg watch ×${w.avg_watch ?? 1}, comments ×${w.comments ?? 1}; a winner needs a ${Math.round((q.data.lead ?? 0.3) * 100)}% lead over the runner-up. Instagram's API has no retention curve (only average/total watch time and skip rate), so the charts show snapshots over time.` }),
+    reels.length === 0
+      ? jsx(EmptyState, { title: 'No reels yet', description: 'Give Instagram posts a reel id and a variant (hookA/B/C) to compare them here.' })
+      : reels.map(r => jsx(ReelCard, { reel: r }, r.reel_id))
+  ] })
+}
+
 // ---------- page ----------
 function Page({ ctx }) {
   const qc = useQueryClient()
@@ -369,6 +481,7 @@ function Page({ ctx }) {
   const [platform, setPlatform] = useState('all')
   const [onlyPending, setOnlyPending] = useState(false)
   const [selected, setSelected] = useState(null)
+  const [view, setView] = useState('calendar')
   const connection = useValue(host.state.connectionId) || 'local'
 
   const range = useMemo(() => monthRange(anchor), [anchor])
@@ -417,6 +530,7 @@ function Page({ ctx }) {
     description: 'Enable the plugin on the connected server: hermes plugins enable content-pipeline, then restart the gateway.',
     children: jsx(Button, { type: 'button', variant: 'outline', onClick: () => list.refetch(), children: 'Retry' }) }) })
   else body = jsx(Grid, { ctx, range, anchor, byDay, selectedId: selected, onSelect: setSelected, onAdd: add })
+  if (view === 'reels') body = jsx(ReelsView, { ctx })
 
   const shift = n => setAnchor(a => new Date(a.getFullYear(), a.getMonth() + n, 1))
 
@@ -424,12 +538,15 @@ function Page({ ctx }) {
     jsxs('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }, className: 'border-b border-(--ui-stroke-secondary) px-4 py-2', children: [
       jsx('div', { className: 'mr-2 text-base font-semibold', children: 'Content Pipeline' }),
       jsx('span', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: VERSION }),
-      jsx(Button, { type: 'button', variant: 'outline', size: 'sm', onClick: () => shift(-1), children: '‹' }),
-      jsx(Button, { type: 'button', variant: 'outline', size: 'sm', onClick: () => setAnchor(startOfDay(new Date())), children: 'Today' }),
-      jsx(Button, { type: 'button', variant: 'outline', size: 'sm', onClick: () => shift(1), children: '›' }),
-      jsx('div', { className: 'min-w-36 text-sm font-medium', children: anchor.toLocaleDateString([], { month: 'long', year: 'numeric' }) }),
-      jsx(SegmentedControl, { value: platform, onChange: setPlatform, sizing: 'content',
-        options: [{ id: 'all', label: 'All' }, { id: 'instagram', label: 'Instagram' }, { id: 'linkedin', label: 'LinkedIn' }] }),
+      jsx(SegmentedControl, { value: view, onChange: setView, sizing: 'content', options: [{ id: 'calendar', label: 'Calendar' }, { id: 'reels', label: 'Reels' }] }),
+      ...(view === 'calendar' ? [
+        jsx(Button, { type: 'button', variant: 'outline', size: 'sm', onClick: () => shift(-1), children: '‹' }, 'prev'),
+        jsx(Button, { type: 'button', variant: 'outline', size: 'sm', onClick: () => setAnchor(startOfDay(new Date())), children: 'Today' }, 'today'),
+        jsx(Button, { type: 'button', variant: 'outline', size: 'sm', onClick: () => shift(1), children: '›' }, 'next'),
+        jsx('div', { className: 'min-w-36 text-sm font-medium', children: anchor.toLocaleDateString([], { month: 'long', year: 'numeric' }) }, 'month'),
+        jsx(SegmentedControl, { value: platform, onChange: setPlatform, sizing: 'content',
+          options: [{ id: 'all', label: 'All' }, { id: 'instagram', label: 'Instagram' }, { id: 'linkedin', label: 'LinkedIn' }] }, 'plat')
+      ] : []),
       jsx('div', { className: 'ml-auto flex items-center gap-2', children: [
         pendingCount > 0 && jsx(Button, { key: 'p', type: 'button', variant: onlyPending ? 'default' : 'outline', size: 'sm', onClick: () => setOnlyPending(v => !v), children: `${pendingCount} awaiting approval` }),
         jsx(Button, { key: 'n', type: 'button', size: 'sm', onClick: () => add(new Date(Date.now() + DAY)), children: '+ New post' })

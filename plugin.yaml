@@ -1,9 +1,9 @@
 name: content-pipeline
-version: 0.4.0
+version: 0.6.0
 description: "Content calendar for Instagram and LinkedIn posts with a mandatory human approval gate. Agent tools to draft/edit/schedule; only the desktop UI can approve."
 author: Yuri Korolev
 license: MIT
 requires_hermes: ">=0.21"
 tags: [desktop, content, social]
-provides_tools: [content_list, content_get, content_create, content_update, content_submit, content_cancel, content_publish_due]
+provides_tools: [content_list, content_get, content_create, content_update, content_submit, content_cancel, content_publish_due, content_mark_published, content_trial_check, content_fetch_insights, content_refresh_insights, content_reel_report]
 provides_hooks: []
