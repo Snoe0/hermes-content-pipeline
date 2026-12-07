@@ -9,7 +9,10 @@ import { useState, useMemo, useEffect } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'content-pipeline'
-const VERSION = 'v0.6'
+const VERSION = 'v0.7'
+// Windows puts the window controls top-right, over our header actions: push the header down.
+const IS_WINDOWS = typeof navigator !== 'undefined' &&
+  /win/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || '')
 const PATH = '/content'
 const DAY = 86400000
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
@@ -535,7 +538,7 @@ function Page({ ctx }) {
   const shift = n => setAnchor(a => new Date(a.getFullYear(), a.getMonth() + n, 1))
 
   return jsxs('div', { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }, children: [
-    jsxs('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }, className: 'border-b border-(--ui-stroke-secondary) px-4 py-2', children: [
+    jsxs('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, ...(IS_WINDOWS ? { paddingTop: 40 } : {}) }, className: 'border-b border-(--ui-stroke-secondary) px-4 py-2', children: [
       jsx('div', { className: 'mr-2 text-base font-semibold', children: 'Content Pipeline' }),
       jsx('span', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: VERSION }),
       jsx(SegmentedControl, { value: view, onChange: setView, sizing: 'content', options: [{ id: 'calendar', label: 'Calendar' }, { id: 'reels', label: 'Reels' }] }),
