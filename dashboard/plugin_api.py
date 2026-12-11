@@ -177,7 +177,7 @@ def media(path: str, w: int = 640):
 
     Only image/video files under the user's home directory are served.
     """
-    p = Path(path).expanduser()
+    p = Path(_s().abs_local(path))
     try:
         p = p.resolve(strict=True)
     except OSError:

@@ -133,6 +133,29 @@ def _norm_when(v):
     return dt.astimezone(timezone.utc).isoformat()
 
 
+def abs_local(m):
+    """Absolute form of a media entry: URLs pass through; local paths never depend on the process cwd.
+
+    Relative paths are tried against $HOME, the Hermes root and its workspace (first that exists), else $HOME.
+    """
+    if not isinstance(m, str) or "://" in m.split("?")[0][:12]:
+        return m
+    p = Path(m).expanduser()
+    if p.is_absolute():
+        return str(p)
+    bases = [Path.home()]
+    try:
+        from hermes_constants import get_default_hermes_root
+        root = Path(get_default_hermes_root())
+        bases += [root, root / "workspace"]
+    except Exception:
+        pass
+    for b in bases:
+        if (b / p).exists():
+            return str((b / p).resolve())
+    return str(bases[0] / p)
+
+
 def _validate(platform, caption, media):
     if platform not in PLATFORMS:
         raise PipelineError(f"platform must be one of {PLATFORMS}")
@@ -222,7 +245,7 @@ def get_post(post_id: str, with_events=True) -> dict:
 
 def create_post(platform, caption="", media=None, scheduled_at=None, notes="", actor="agent", account=None, options=None,
                 trial=None, variant=None, reel_id=None) -> dict:
-    media = media or []
+    media = [abs_local(m) for m in (media or [])]
     when = _norm_when(scheduled_at)
     # Drafts may be incomplete; full validation runs on submit. Only reject impossible input.
     if platform not in PLATFORMS:
@@ -255,6 +278,8 @@ def update_post(post_id, actor="agent", **fields) -> dict:
             if v is None and k not in ("scheduled_at", "account", "trial", "variant", "reel_id"):
                 continue
             new[k] = _norm_when(v) if k == "scheduled_at" else v
+            if k == "media" and isinstance(v, list):
+                new[k] = [abs_local(m) for m in v]
         if "account" in fields:
             new["account"] = _check_account(new["platform"], fields["account"])
         if "options" in fields:

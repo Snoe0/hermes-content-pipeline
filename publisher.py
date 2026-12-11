@@ -133,6 +133,29 @@ def parse_executor_result(raw, path=""):
     return ex.get("value")
 
 
+def abs_local(m):
+    """Absolute form of a media entry: URLs pass through; local paths never depend on the process cwd.
+
+    Relative paths are tried against $HOME, the Hermes root and its workspace (first that exists), else $HOME.
+    """
+    if not isinstance(m, str) or is_url(m):
+        return m
+    p = Path(m).expanduser()
+    if p.is_absolute():
+        return str(p)
+    bases = [Path.home()]
+    try:
+        from hermes_constants import get_default_hermes_root
+        root = Path(get_default_hermes_root())
+        bases += [root, root / "workspace"]
+    except Exception:
+        pass
+    for b in bases:
+        if (b / p).exists():
+            return str((b / p).resolve())
+    return str(bases[0] / p)
+
+
 # ---- media classification ---------------------------------------------------------------------
 def media_kind(src: str) -> str:
     ext = Path(urllib.parse.urlparse(src).path if is_url(src) else src).suffix.lower()
@@ -219,7 +242,7 @@ class R2Host:
                 if is_url(m):
                     out.append(m)
                     continue
-                p = Path(m).expanduser()
+                p = Path(abs_local(m))
                 key = f"{prefix}/{i:02d}{p.suffix.lower()}"
                 ctype = CONTENT_TYPES.get(p.suffix.lower(), "application/octet-stream")
                 req = urllib.request.Request(self._url("PUT", key, 900, {"Content-Type": ctype}), data=p.read_bytes(),
@@ -277,7 +300,7 @@ class EphemeralHttpHost:
                 if is_url(m):
                     out.append(m)
                     continue
-                p = Path(m).expanduser()
+                p = Path(abs_local(m))
                 name = f"{i:02d}{p.suffix.lower()}"
                 shutil.copyfile(p, root / token / name)
                 out.append(f"{self.base}/{token}/{name}")
